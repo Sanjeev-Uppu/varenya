@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Varenya Creators
 
 Online course platform. React + TypeScript + Tailwind frontend, FastAPI + PostgreSQL backend, Supabase Auth.
@@ -48,3 +49,7 @@ Docker: `cp .env.example .env`, fill both env files, then `docker compose up --b
 Frontend is static (`frontend/dist`): Cloudflare Pages, Netlify, Vercel or the included nginx image.
 Backend is a stateless container (Render, Railway, Fly.io, ECS). Run `alembic upgrade head` on release.
 Set `APP_ENV=production` to disable /docs. The contact-form rate limiter is per-process; use Redis before running multiple instances.
+=======
+# varenya
+varenya product
+>>>>>>> fe9afac43a11d59c9d35d3de8c55b7b9547057df
