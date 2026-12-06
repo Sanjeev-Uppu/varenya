@@ -1,0 +1,17 @@
+@import "./theme/theme.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { @apply bg-bg text-ink font-sans antialiased; }
+  h1, h2, h3 { @apply font-display; }
+  :focus-visible { @apply outline outline-2 outline-offset-2 outline-primary; }
+}
+@layer components {
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-md px-5 py-2.5 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed; }
+  .btn-primary { @apply btn bg-primary text-onprimary hover:bg-primary-hover; }
+  .btn-outline { @apply btn border border-primary text-primary hover:bg-primary-soft; }
+  .input { @apply w-full rounded-md border border-line bg-surface px-3 py-2 text-sm placeholder:text-ink-muted; }
+  .container-page { @apply mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8; }
+}
