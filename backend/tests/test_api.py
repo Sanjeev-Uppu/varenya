@@ -64,7 +64,7 @@ async def test_profile_autoprovisioned_as_student(client):
 
 async def test_super_admin_email_is_promoted(client, admin):
     r = await client.get(f"{A}/me", headers=admin)
-    assert "super_admin" in r.json()["roles"]
+    assert "admin" in r.json()["roles"]
 
 
 # ---- authorization ----
@@ -451,21 +451,4 @@ async def test_cms_content_upsert(client, admin):
     assert content.json()[0]["content"]["headline"] == "Hi"
 
 
-async def test_role_change_super_admin_only(client, admin):
-    h = auth("adm@example.com")
-    uid = (await client.get(f"{A}/me", headers=h)).json()["id"]
-
-    response = await client.put(
-        f"{A}/admin/students/{uid}/role?role=admin",
-        headers=admin,
-    )
-    assert response.status_code == 204
-
-    other = auth("x@example.com")
-    xid = (await client.get(f"{A}/me", headers=other)).json()["id"]
-
-    denied = await client.put(
-        f"{A}/admin/students/{xid}/role?role=admin",
-        headers=h,
-    )
-    assert denied.status_code == 403
+ 

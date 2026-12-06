@@ -1,24 +1,45 @@
+
 from functools import lru_cache
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     app_env: str = "development"
     database_url: str = "sqlite+aiosqlite:///./varenya.db"
+
     supabase_url: str = ""
     supabase_jwks_url: str = ""
-    supabase_jwt_secret: str = ""  # only for legacy HS256 projects
+    supabase_jwt_secret: str = ""
     supabase_service_role_key: str = ""
+
     secret_key: str = "change-me"
     cors_origins: str = "http://localhost:5173"
     redis_url: str = ""
-    super_admin_email: str = ""  # profile with this email is promoted to super_admin on first login
+
+    # Admin configuration
+    admin_email: str = ""
+    super_admin_email: str = ""
+
+    # Bunny Stream
+    bunny_stream_api_key: str = ""
+    bunny_stream_library_id: str = "833450"
+    bunny_stream_token_auth_key: str = ""
+    bunny_stream_token_expiry_seconds: int = 300
 
     @property
     def cors_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return [
+            origin.strip()
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
 
     @property
     def is_prod(self) -> bool:

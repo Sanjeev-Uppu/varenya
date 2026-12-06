@@ -92,6 +92,7 @@ class ModuleOut(ORM):
     id: uuid.UUID
     title: str
     sort_order: int
+    is_locked: bool
     lessons: list[LessonOut]
 
 
@@ -103,7 +104,17 @@ class CourseDetail(CourseCard):
     target_audience: list[str]
     modules: list[ModuleOut]
 
+class AdminLessonOut(LessonOut):
+    video_id: str | None = None
 
+
+class AdminModuleOut(ModuleOut):
+    lessons: list[AdminLessonOut]
+
+
+class AdminCourseDetail(CourseDetail):
+    modules: list[AdminModuleOut]
+    
 class CourseIn(BaseModel):
     slug: str = Field(
         min_length=1,
@@ -199,6 +210,16 @@ class CourseUpdate(BaseModel):
 
 class ModuleIn(BaseModel):
     title: str = Field(min_length=1, max_length=250)
+    is_locked: bool = True
+
+
+class ModuleUpdate(BaseModel):
+    title: str | None = Field(
+        None,
+        min_length=1,
+        max_length=250,
+    )
+    is_locked: bool | None = None
 
 
 class LessonIn(BaseModel):

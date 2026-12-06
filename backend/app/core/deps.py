@@ -3,7 +3,10 @@ import uuid
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.core.db import get_db
@@ -12,11 +15,6 @@ from app.models import Profile, Role, UserRole
 
 
 bearer = HTTPBearer(auto_error=False)
-
-ADMIN_ROLES = (
-    Role.super_admin,
-    Role.admin,
-)
 
 
 async def current_user(
@@ -32,7 +30,7 @@ async def current_user(
 
     claims = decode_supabase_token(creds.credentials)
 
-    # Validate the Supabase subject before using it as a database ID.
+    # Validate the Supabase user ID.
     try:
         user_id = uuid.UUID(claims["sub"])
     except (KeyError, ValueError, TypeError, AttributeError):
@@ -42,53 +40,88 @@ async def current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = await db.get(Profile, user_id)
+    email = (claims.get("email") or "").strip().lower()
+
+    if not email:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email missing from authentication token",
+        )
+
+    metadata = claims.get("user_metadata") or {}
+
+    if not isinstance(metadata, dict):
+        metadata = {}
+
+    settings = get_settings()
+    admin_email = settings.admin_email.strip().lower()
+
+    # Only the configured email receives admin access.
+    expected_role = (
+        Role.admin
+        if admin_email and email == admin_email
+        else Role.student
+    )
+
+    # Load the existing profile and its roles together.
+    result = await db.execute(
+        select(Profile)
+        .where(Profile.id == user_id)
+        .options(selectinload(Profile.roles))
+    )
+
+    user = result.scalar_one_or_none()
 
     if user is None:
-        email = (claims.get("email") or "").strip().lower()
-
-        metadata = claims.get("user_metadata") or {}
-
-        if not isinstance(metadata, dict):
-            metadata = {}
-
-        full_name = metadata.get("full_name") or ""
-
-        settings = get_settings()
-        super_admin_email = settings.super_admin_email.strip().lower()
-
         user = Profile(
             id=user_id,
             email=email,
-            full_name=full_name,
+            full_name=metadata.get("full_name") or "",
         )
 
         user.roles = [
-            UserRole(role=Role.student),
+            UserRole(role=expected_role)
         ]
-
-        # Bootstrap the configured super-admin account on first login.
-        if super_admin_email and email == super_admin_email:
-            user.roles.append(
-                UserRole(role=Role.super_admin)
-            )
 
         db.add(user)
 
         try:
             await db.flush()
-        except Exception:
-            # Avoid continuing with a failed SQLAlchemy transaction.
+
+        except IntegrityError:
             await db.rollback()
 
-            # Another request may have provisioned this profile concurrently.
-            user = await db.get(Profile, user_id)
+            # Another request may have created the profile simultaneously.
+            result = await db.execute(
+                select(Profile)
+                .where(Profile.id == user_id)
+                .options(selectinload(Profile.roles))
+            )
+
+            user = result.scalar_one_or_none()
 
             if user is None:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Unable to provision user profile",
+                    detail="Unable to create user profile",
                 )
+
+    # Synchronize existing accounts too.
+    # This promotes the configured admin account even if it was
+    # originally registered as a student.
+    existing_roles = {
+        user_role.role for user_role in user.roles
+    }
+
+    if existing_roles != {expected_role}:
+        user.roles = [
+            UserRole(role=expected_role)
+        ]
+
+    # Keep the profile email synchronized with Supabase.
+    user.email = email
+
+    await db.flush()
 
     if not user.is_active or user.deleted_at is not None:
         raise HTTPException(
@@ -103,7 +136,9 @@ def require_roles(*roles: Role):
     async def checker(
         user: Profile = Depends(current_user),
     ) -> Profile:
-        user_roles = {user_role.role for user_role in user.roles}
+        user_roles = {
+            user_role.role for user_role in user.roles
+        }
 
         if not user_roles.intersection(roles):
             raise HTTPException(
@@ -116,10 +151,8 @@ def require_roles(*roles: Role):
     return checker
 
 
-require_admin = require_roles(*ADMIN_ROLES)
+# Only the admin role can access admin APIs.
+require_admin = require_roles(Role.admin)
 
-require_staff = require_roles(
-    Role.super_admin,
-    Role.admin,
-    Role.instructor,
-)
+# Staff access is also restricted to admin.
+require_staff = require_roles(Role.admin)

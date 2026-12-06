@@ -1,8 +1,12 @@
 
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ErrorNote, Price, Spinner } from "../components/ui";
 import { useFetch } from "../lib/hooks";
-import { formatDuration, type CourseDetail as CD } from "../lib/api";
+import {
+  formatDuration,
+  type CourseDetail as CD,
+} from "../lib/api";
 
 import course1Image from "../assets/course1-image.png";
 import course2Image from "../assets/course2-image.png";
@@ -36,8 +40,54 @@ function CourseList({
   );
 }
 
+function LockIcon({ locked }: { locked: boolean }) {
+  return locked ? (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      className="h-4 w-4"
+      aria-hidden="true"
+    >
+      <rect x="4" y="10" width="16" height="11" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+    </svg>
+  ) : (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      className="h-4 w-4"
+      aria-hidden="true"
+    >
+      <rect x="4" y="10" width="16" height="11" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0" />
+    </svg>
+  );
+}
+
 export default function CourseDetail() {
   const { slug } = useParams();
+
+  const [expandedModules, setExpandedModules] = useState<Set<string>>(
+    new Set()
+  );
+
+  const toggleModule = (moduleId: string) => {
+    setExpandedModules((previous) => {
+      const next = new Set(previous);
+
+      if (next.has(moduleId)) {
+        next.delete(moduleId);
+      } else {
+        next.add(moduleId);
+      }
+
+      return next;
+    });
+  };
 
   const {
     data: course,
@@ -60,7 +110,10 @@ export default function CourseDetail() {
       <main className="container-page py-12">
         <ErrorNote message={error ?? "Course not found"} />
 
-        <Link to="/courses" className="btn-outline mt-6 inline-flex">
+        <Link
+          to="/courses"
+          className="btn-outline mt-6 inline-flex"
+        >
           Back to Courses
         </Link>
       </main>
@@ -72,23 +125,33 @@ export default function CourseDetail() {
 
   const modules = course.modules ?? [];
 
+  const totalLessons = modules.reduce(
+    (total, module) => total + module.lessons.length,
+    0
+  );
+
   return (
-    <main className="container-page py-10 md:py-14">
+    <main className="container-page min-w-0 py-10 md:py-14">
       {/* Breadcrumb */}
       <nav
         aria-label="Breadcrumb"
-        className="mb-7 text-sm text-ink-muted"
+        className="mb-7 flex flex-wrap items-center gap-2 text-sm text-ink-muted"
       >
-        <Link to="/courses" className="hover:underline">
+        <Link
+          to="/courses"
+          className="hover:text-primary hover:underline"
+        >
           Courses
         </Link>
 
-        <span className="mx-2">/</span>
+        <span>/</span>
 
-        <span className="text-ink">{course.title}</span>
+        <span className="break-words text-ink">
+          {course.title}
+        </span>
       </nav>
 
-      <div className="grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-12">
+      <div className="grid min-w-0 grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(280px,320px)] lg:gap-10">
         {/* Main Course Content */}
         <div className="min-w-0">
           {/* Course Heading */}
@@ -99,7 +162,7 @@ export default function CourseDetail() {
               </p>
             )}
 
-            <h1 className="mt-3 text-3xl font-bold leading-tight sm:text-4xl lg:text-5xl">
+            <h1 className="mt-3 break-words text-3xl font-bold leading-tight sm:text-4xl lg:text-5xl">
               {course.title}
             </h1>
 
@@ -112,7 +175,7 @@ export default function CourseDetail() {
 
           {/* Course Image */}
           {image && (
-            <div className="mt-8 overflow-hidden rounded-lg border border-line bg-surface">
+            <div className="mt-8 overflow-hidden rounded-xl border border-line bg-surface">
               <img
                 src={image}
                 alt={course.title}
@@ -142,68 +205,140 @@ export default function CourseDetail() {
             items={course.learning_outcomes}
           />
 
-          {/* Curriculum */}
-          {modules.length > 0 && (
-            <section className="mt-10">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-xl font-semibold sm:text-2xl">
-                  Course Curriculum
-                </h2>
+          {/* Course Curriculum */}
+          <section className="mt-10">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-semibold sm:text-2xl">
+                Course Curriculum
+              </h2>
 
-                <span className="text-sm text-ink-muted">
-                  {modules.length} modules
-                </span>
-              </div>
+              <span className="text-sm text-ink-muted">
+                {modules.length} modules · {totalLessons} lessons
+              </span>
+            </div>
 
-              <div className="mt-5 divide-y divide-line rounded-lg border border-line bg-surface">
-                {modules.map((module, index) => (
-                  <details
-                    key={module.id}
-                    className="group p-4 sm:p-5"
-                    open={index === 0}
-                  >
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-medium">
-                      <span>
-                        <span className="mr-2 text-primary">
-                          {String(index + 1).padStart(2, "0")}
-                        </span>
+            {modules.length > 0 ? (
+              <div className="mt-5 overflow-hidden rounded-xl border border-line bg-surface divide-y divide-line">
+                {modules.map((module, index) => {
+                  const isExpanded = expandedModules.has(module.id);
+                  const isLocked = module.is_locked;
 
-                        {module.title}
-
-                        <span className="ml-2 text-sm font-normal text-ink-muted">
-                          ({module.lessons.length} lessons)
-                        </span>
-                      </span>
-
-                      <span
-                        aria-hidden="true"
-                        className="shrink-0 text-lg text-ink-muted"
+                  return (
+                    <article key={module.id}>
+                      {/* Module Header */}
+                      <button
+                        type="button"
+                        onClick={() => toggleModule(module.id)}
+                        aria-expanded={isExpanded}
+                        aria-controls={`module-lessons-${module.id}`}
+                        className="flex w-full min-w-0 items-center justify-between gap-4 p-4 text-left transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:p-5"
                       >
-                        +
-                      </span>
-                    </summary>
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2">
+                          <span className="shrink-0 font-semibold text-primary">
+                            {String(index + 1).padStart(2, "0")}
+                          </span>
 
-                    <ul className="mt-4 space-y-3 border-t border-line pt-4 text-sm text-ink-muted">
-                      {module.lessons.map((lesson) => (
-                        <li
-                          key={lesson.id}
-                          className="flex flex-wrap items-center justify-between gap-2"
+                          <span className="font-medium text-ink">
+                            {module.title}
+                          </span>
+
+                          <span className="text-sm font-normal text-ink-muted">
+                            ({module.lessons.length} lessons)
+                          </span>
+
+                          {/* Module Lock Status */}
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
+                              isLocked
+                                ? "bg-red-50 text-red-700"
+                                : "bg-green-50 text-green-700"
+                            }`}
+                          >
+                            <LockIcon locked={isLocked} />
+                            {isLocked ? "Locked" : "Unlocked"}
+                          </span>
+                        </span>
+
+                        {/* Accordion Icon */}
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line text-lg text-ink-muted transition-transform ${
+                            isExpanded ? "rotate-180" : ""
+                          }`}
                         >
-                          <span>{lesson.title}</span>
+                          {isExpanded ? "−" : "+"}
+                        </span>
+                      </button>
 
-                          {lesson.is_preview && (
-                            <span className="rounded border border-line px-2 py-1 text-xs font-medium text-primary">
-                              Preview
-                            </span>
+                      {/* Module Lessons */}
+                      {isExpanded && (
+                        <div
+                          id={`module-lessons-${module.id}`}
+                          className="border-t border-line bg-surface-muted/30 px-4 pb-3 sm:px-5"
+                        >
+                          {module.lessons.length > 0 ? (
+                            <ul className="divide-y divide-line">
+                              {module.lessons.map(
+                                (lesson, lessonIndex) => (
+                                  <li
+                                    key={lesson.id}
+                                    className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-4"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-3">
+                                      <span className="shrink-0 text-xs font-medium text-ink-muted">
+                                        {String(lessonIndex + 1).padStart(2, "0")}
+                                      </span>
+
+                                      <span className="min-w-0">
+                                        <Link
+                                          to={`/learn/${encodeURIComponent(
+                                            course.slug
+                                          )}/lessons/${lesson.id}`}
+                                          className="break-words text-sm text-ink hover:text-primary hover:underline"
+                                        >
+                                          {lesson.title}
+                                        </Link>
+                                      </span>
+                                    </div>
+
+                                    <div className="flex shrink-0 items-center gap-2">
+                                      {lesson.is_preview && (
+                                        <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-primary">
+                                          Preview
+                                        </span>
+                                      )}
+
+                                      {isLocked && (
+                                        <span
+                                          className="text-ink-muted"
+                                          title="This module is locked"
+                                          aria-label="Locked module"
+                                        >
+                                          <LockIcon locked />
+                                        </span>
+                                      )}
+                                    </div>
+                                  </li>
+                                )
+                              )}
+                            </ul>
+                          ) : (
+                            <p className="py-5 text-sm text-ink-muted">
+                              No lessons have been added to this module yet.
+                            </p>
                           )}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                ))}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
               </div>
-            </section>
-          )}
+            ) : (
+              <p className="mt-5 rounded-xl border border-line p-5 text-sm text-ink-muted">
+                Course curriculum will be available soon.
+              </p>
+            )}
+          </section>
 
           {/* Requirements */}
           <CourseList
@@ -240,20 +375,23 @@ export default function CourseDetail() {
         </div>
 
         {/* Course Overview */}
-        <aside className="h-fit rounded-lg border border-line bg-surface p-5 sm:p-6 lg:sticky lg:top-24">
+        <aside className="w-full min-w-0 rounded-xl border border-line bg-surface p-5 sm:p-6 lg:sticky lg:top-24">
           <h2 className="text-xl font-semibold">
             Course Overview
           </h2>
 
-          <div className="mt-5">
-            <Price course={course} className="text-2xl font-semibold" />
+          <div className="mt-5 min-w-0">
+            <Price
+              course={course}
+              className="break-words text-2xl font-semibold"
+            />
           </div>
 
           <div className="mt-5 divide-y divide-line border-y border-line text-sm">
             {course.duration_minutes > 0 && (
               <div className="flex items-center justify-between gap-3 py-3">
                 <span className="text-ink-muted">Duration</span>
-                <span className="font-medium">
+                <span className="text-right font-medium">
                   {formatDuration(course.duration_minutes)}
                 </span>
               </div>
@@ -262,7 +400,14 @@ export default function CourseDetail() {
             <div className="flex items-center justify-between gap-3 py-3">
               <span className="text-ink-muted">Modules</span>
               <span className="font-medium">
-                {course.module_count}
+                {modules.length}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-3">
+              <span className="text-ink-muted">Lessons</span>
+              <span className="font-medium">
+                {totalLessons}
               </span>
             </div>
 
@@ -275,12 +420,14 @@ export default function CourseDetail() {
           </div>
 
           <p className="mt-5 text-sm leading-6 text-ink-muted">
-            Course enrollment and access will be available soon.
+            Explore the complete course curriculum and lesson previews.
+            Enrolled students can access lessons according to their
+            course permissions.
           </p>
 
           <Link
             to="/courses"
-            className="btn-outline mt-5 flex w-full justify-center"
+            className="btn-outline mt-5 flex w-full justify-center text-center"
           >
             Explore All Courses
           </Link>

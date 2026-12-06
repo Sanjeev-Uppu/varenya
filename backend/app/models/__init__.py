@@ -101,11 +101,21 @@ class Course(Base, IdMixin, TimeMixin):
 
 class Module(Base, IdMixin, TimeMixin):
     __tablename__ = "course_modules"
-    course_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+
+    course_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("courses.id", ondelete="CASCADE"),
+        index=True
+    )
     title: Mapped[str] = mapped_column(String(250))
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
-    lessons: Mapped[list["Lesson"]] = relationship(order_by="Lesson.sort_order", cascade="all, delete-orphan")
 
+    # Admin can independently lock or unlock each module
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    lessons: Mapped[list["Lesson"]] = relationship(
+        order_by="Lesson.sort_order",
+        cascade="all, delete-orphan"
+    )
 
 class Lesson(Base, IdMixin, TimeMixin):
     __tablename__ = "course_lessons"
