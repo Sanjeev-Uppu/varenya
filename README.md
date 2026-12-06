@@ -1,55 +1,237 @@
-<<<<<<< HEAD
+
 # Varenya Creators
 
-Online course platform. React + TypeScript + Tailwind frontend, FastAPI + PostgreSQL backend, Supabase Auth.
-Brand colors (burgundy, beige) live in one file: `frontend/src/theme/theme.css`.
+An online learning platform built with React, TypeScript, Tailwind CSS, FastAPI, PostgreSQL, and Supabase Authentication.
 
-## Status: Phase 1
+Brand colors (burgundy and beige) are managed centrally in:
 
-**Built and verified**
-- Backend: 20-table schema + Alembic migration, Supabase JWT verification, 4 roles, public course API
-  (search, filters, sort, pagination, admin-controlled order), student progress API with enrollment checks,
-  admin API (courses, modules, lessons, reorder, categories, testimonials, FAQs, CMS content, students,
-  suspend/role change, contact inbox, audit log), seed command, security headers, CORS, health check.
-- Frontend: home, about, courses (filters), course details, contact, register/login/forgot/reset (Supabase),
-  protected student dashboard, themed design tokens, lazy-loaded routes, error boundary.
+`frontend/src/theme/theme.css`
 
-**Not built yet (planned phases)**
-- Phase 2: Razorpay checkout + webhooks, enrollment on verified payment, coupons.
-- Phase 3: Direct-to-storage uploads (S3/R2 presigned multipart), Bunny Stream signed playback, lesson player UI.
-- Phase 4: Admin dashboard UI (the admin API exists; the screens do not), student dashboard extras (saved courses, settings).
-Until Phase 2 there is no way to become enrolled except by inserting an enrollment row.
+## Project Status
 
-## Setup
-External services first:
-1. **Supabase**: create a project. Copy Project URL, anon key, JWKS URL
-   (`https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`) and the Postgres connection string
-   (use the `postgresql+asyncpg://` form). Enable email confirmation under Auth settings.
-2. Set `SUPER_ADMIN_EMAIL` in `backend/.env` to your email. After you sign up and log in once, that account becomes super admin.
+### Phase 1 – Foundation
 
-Backend:
-```
-cd backend && cp .env.example .env     # fill in values
-pip install -r requirements.txt
+**Implemented**
+- Backend database schema and initial Alembic migration.
+- Supabase JWT authentication.
+- Four user roles and role-based authorization.
+- Public course APIs with search, filters, sorting, and pagination.
+- Public course visibility restricted to published courses.
+- Student learning progress API with enrollment checks.
+- Admin APIs for:
+  - Courses, modules, and lessons.
+  - Lesson reordering.
+  - Categories.
+  - Testimonials and FAQs.
+  - Homepage CMS content.
+  - Student management, suspension, and role changes.
+  - Contact submissions and audit logs.
+- Seed command.
+- Security headers, CORS, and health check.
+- Frontend home, about, courses, course details, and contact pages.
+- Registration, login, forgot password, and reset password.
+- Protected student dashboard.
+- Centralized theme design tokens.
+- Lazy-loaded routes and error boundary.
+
+**Verification**
+- Backend test suite: 20 tests passing.
+- One Pydantic serialization warning remains under investigation.
+
+### Planned Phases
+
+**Phase 2 – Admin Dashboard**
+- Admin dashboard UI.
+- Course and lesson management screens.
+- Student management.
+- Course pricing and publishing controls.
+- Testimonials, FAQs, and homepage content management.
+
+**Phase 3 – Student Dashboard**
+- My Learning.
+- Purchased courses.
+- Continue learning.
+- Lesson progress tracking.
+- Student settings and saved courses.
+
+**Phase 4 – Video and Storage**
+- Direct-to-storage uploads using secure upload credentials.
+- Bunny Stream video integration.
+- Signed playback authorization.
+- Lesson player UI.
+
+**Phase 5 – Payments**
+- Razorpay checkout.
+- Server-side payment verification.
+- Razorpay webhooks.
+- Enrollment after verified payment.
+- Course-specific pricing.
+- Lifetime course access.
+- Refund handling and access revocation.
+
+**Phase 6 – Deployment and Launch**
+- Staging and production deployment.
+- Security and performance checks.
+- Database backups and monitoring.
+- End-to-end testing.
+
+Until payment integration is implemented, enrollment is currently managed through the existing enrollment mechanism.
+
+## Technology Stack
+
+### Frontend
+- React
+- TypeScript
+- Tailwind CSS
+- Vite
+- Supabase Authentication
+
+### Backend
+- Python
+- FastAPI
+- SQLAlchemy
+- PostgreSQL
+- Alembic
+- Supabase JWT verification
+
+### Planned Integrations
+- Razorpay – Payments
+- Bunny Stream – Video streaming
+- Cloudflare – DNS, CDN, and security
+- Cloudflare R2 or compatible storage – General file storage
+
+## Local Development Setup
+
+### Prerequisites
+- Python
+- Node.js and npm
+- PostgreSQL or Supabase project
+
+### 1. Configure Supabase
+
+1. Create a Supabase project.
+2. Copy the project URL and anon key.
+3. Configure the JWKS URL:
+
+   `https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`
+
+4. Copy the PostgreSQL connection string.
+5. Use the `postgresql+asyncpg://` connection format.
+6. Enable email confirmation under Supabase Authentication settings.
+
+Set `SUPER_ADMIN_EMAIL` in the backend environment file to the intended administrator email.
+
+After registering and logging in with that email, the account is promoted according to the application's super-admin logic.
+
+### 2. Backend Setup
+
+```powershell
+cd backend
+
+python -m venv venv
+
+.\venv\Scripts\Activate.ps1
+
+python -m pip install -r requirements.txt
+
 alembic upgrade head
+
 python -m app.seed
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-Frontend:
-```
-cd frontend && cp .env.example .env    # fill in public values
-npm install && npm run dev             # or: npm run build
-```
-Docker: `cp .env.example .env`, fill both env files, then `docker compose up --build`.
 
-## Tests
-`cd backend && pip install -r requirements-dev.txt && pytest` · `cd frontend && npm test`
+uvicorn app.main:app --reload
+```
 
-## Deploy
-Frontend is static (`frontend/dist`): Cloudflare Pages, Netlify, Vercel or the included nginx image.
-Backend is a stateless container (Render, Railway, Fly.io, ECS). Run `alembic upgrade head` on release.
-Set `APP_ENV=production` to disable /docs. The contact-form rate limiter is per-process; use Redis before running multiple instances.
-=======
-# varenya
-varenya product
->>>>>>> fe9afac43a11d59c9d35d3de8c55b7b9547057df
+Configure environment variables using `backend/.env.example`.
+
+### 3. Frontend Setup
+
+```powershell
+cd frontend
+
+npm install
+
+npm run dev
+```
+
+Configure environment variables using `frontend/.env.example`.
+
+To create a production build:
+
+```powershell
+npm run build
+```
+
+### 4. Docker Setup
+
+Configure the required environment files and run:
+
+```powershell
+docker compose up --build
+```
+
+## Testing
+
+### Backend
+
+```powershell
+cd backend
+
+python -m pytest -q
+```
+
+Install development dependencies when needed:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+```
+
+### Frontend
+
+```powershell
+cd frontend
+
+npm test
+
+npm run build
+```
+
+## Deployment
+
+### Frontend
+The frontend generates a static production build in:
+
+`frontend/dist`
+
+Possible hosting providers:
+- Cloudflare Pages
+- Vercel
+- Netlify
+
+### Backend
+The backend runs as a containerized FastAPI application.
+
+Possible hosting providers:
+- Render
+- Railway
+- Fly.io
+- AWS ECS
+
+Run database migrations during deployment:
+
+```bash
+alembic upgrade head
+```
+
+Set `APP_ENV=production` in production.
+
+The current contact-form rate limiter is process-local. Redis or another shared rate-limiting solution should be considered before running multiple backend instances.
+
+## Security Notes
+
+- Never commit `.env` files or secrets.
+- Keep payment and video-provider API keys on the backend.
+- Verify payments server-side before granting course access.
+- Protect paid lesson playback with backend authorization.
+- Use HTTPS in production.
+- Restrict CORS to trusted frontend origins.
+- Back up the production database regularly.
