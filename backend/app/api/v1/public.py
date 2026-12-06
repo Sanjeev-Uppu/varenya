@@ -18,7 +18,6 @@ from app.models import (
     HomepageSection,
     Level,
     Module,
-    Lesson,
     Testimonial,
 )
 from app.schemas import (
@@ -63,7 +62,6 @@ async def list_courses(
     q: str | None = None,
     category: str | None = None,
     level: Level | None = None,
-    status: CourseStatus = Query(CourseStatus.published),
     min_price: Decimal | None = Query(None, ge=0),
     max_price: Decimal | None = Query(None, ge=0),
     sort: str = Query(
@@ -74,8 +72,10 @@ async def list_courses(
     page_size: int = Query(12, ge=1, le=50),
     db: AsyncSession = Depends(get_db),
 ):
+    # Public API must ALWAYS return published courses.
+    # Draft courses are only accessible through protected admin APIs.
     stmt = select(Course).where(
-        Course.status == status,
+        Course.status == CourseStatus.published,
         Course.deleted_at.is_(None),
     )
 

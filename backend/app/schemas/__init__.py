@@ -1,8 +1,18 @@
+
 import uuid
 from decimal import Decimal
 from typing import Generic, TypeVar
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    model_validator,
+)
+
 from app.models import CourseStatus, Level
+
 
 T = TypeVar("T")
 
@@ -27,7 +37,11 @@ class CategoryOut(ORM):
 
 class CategoryIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    slug: str = Field(min_length=1, max_length=140, pattern=r"^[a-z0-9-]+$")
+    slug: str = Field(
+        min_length=1,
+        max_length=140,
+        pattern=r"^[a-z0-9-]+$",
+    )
     sort_order: int = 0
 
 
@@ -84,14 +98,18 @@ class ModuleOut(ORM):
 class CourseDetail(CourseCard):
     description: str
     intro_video_id: str | None
-    learning_outcomes: list
-    requirements: list
-    target_audience: list
+    learning_outcomes: list[str]
+    requirements: list[str]
+    target_audience: list[str]
     modules: list[ModuleOut]
 
 
 class CourseIn(BaseModel):
-    slug: str = Field(min_length=1, max_length=200, pattern=r"^[a-z0-9-]+$")
+    slug: str = Field(
+        min_length=1,
+        max_length=200,
+        pattern=r"^[a-z0-9-]+$",
+    )
     title: str = Field(min_length=1, max_length=250)
     short_description: str = Field("", max_length=500)
     description: str = ""
@@ -100,32 +118,83 @@ class CourseIn(BaseModel):
     category_id: uuid.UUID | None = None
     instructor_id: uuid.UUID | None = None
     level: Level = Level.beginner
-    price: Decimal = Field(0, ge=0)
-    discount_price: Decimal | None = Field(None, ge=0)
+
+    price: Decimal = Field(
+        default=Decimal("0.00"),
+        ge=0,
+    )
+    discount_price: Decimal | None = Field(
+        default=None,
+        ge=0,
+    )
+
     duration_minutes: int = Field(0, ge=0)
-    learning_outcomes: list[str] = []
-    requirements: list[str] = []
-    target_audience: list[str] = []
+
+    learning_outcomes: list[str] = Field(default_factory=list)
+    requirements: list[str] = Field(default_factory=list)
+    target_audience: list[str] = Field(default_factory=list)
+
     sort_order: int = 0
+
+    @model_validator(mode="after")
+    def validate_discount_price(self):
+        if (
+            self.discount_price is not None
+            and self.discount_price > self.price
+        ):
+            raise ValueError(
+                "Discount price cannot be greater than regular price."
+            )
+
+        return self
 
 
 class CourseUpdate(BaseModel):
-    slug: str | None = Field(None, pattern=r"^[a-z0-9-]+$", max_length=200)
-    title: str | None = Field(None, max_length=250)
-    short_description: str | None = Field(None, max_length=500)
+    slug: str | None = Field(
+        None,
+        min_length=1,
+        max_length=200,
+        pattern=r"^[a-z0-9-]+$",
+    )
+    title: str | None = Field(
+        None,
+        min_length=1,
+        max_length=250,
+    )
+    short_description: str | None = Field(
+        None,
+        max_length=500,
+    )
     description: str | None = None
     thumbnail_url: str | None = None
     intro_video_id: str | None = None
     category_id: uuid.UUID | None = None
     instructor_id: uuid.UUID | None = None
     level: Level | None = None
+
     price: Decimal | None = Field(None, ge=0)
     discount_price: Decimal | None = Field(None, ge=0)
+
     duration_minutes: int | None = Field(None, ge=0)
+
     learning_outcomes: list[str] | None = None
     requirements: list[str] | None = None
     target_audience: list[str] | None = None
+
     sort_order: int | None = None
+
+    @model_validator(mode="after")
+    def validate_discount_price(self):
+        if (
+            self.price is not None
+            and self.discount_price is not None
+            and self.discount_price > self.price
+        ):
+            raise ValueError(
+                "Discount price cannot be greater than regular price."
+            )
+
+        return self
 
 
 class ModuleIn(BaseModel):
@@ -149,7 +218,7 @@ class ContactIn(BaseModel):
     email: EmailStr
     subject: str = Field(min_length=1, max_length=300)
     message: str = Field(min_length=5, max_length=5000)
-    website: str = ""  # honeypot: real users leave this empty
+    website: str = ""
 
 
 class TestimonialIn(BaseModel):
@@ -179,7 +248,7 @@ class FAQOut(FAQIn, ORM):
 
 
 class SectionIn(BaseModel):
-    content: dict
+    content: dict = Field(default_factory=dict)
     is_visible: bool = True
     sort_order: int = 0
 
@@ -194,7 +263,7 @@ class ProfileOut(ORM):
     full_name: str
     avatar_url: str | None
     phone: str | None
-    roles: list[str] = []
+    roles: list[str] = Field(default_factory=list)
 
 
 class ProfileUpdate(BaseModel):
