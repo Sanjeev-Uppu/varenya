@@ -28,7 +28,7 @@ export default function BunnyPlayer({ lessonId }: BunnyPlayerProps) {
 
       try {
         const response = await api.get<PlaybackResponse>(
-          `/me/lessons/${encodeURIComponent(lessonId)}/playback`
+          `/lessons/${encodeURIComponent(lessonId)}/playback`
         );
 
         if (!response.data?.playback_url) {

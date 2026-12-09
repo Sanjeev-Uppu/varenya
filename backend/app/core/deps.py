@@ -131,7 +131,18 @@ async def current_user(
 
     return user
 
+async def optional_current_user(
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: AsyncSession = Depends(get_db),
+) -> Profile | None:
+    """
+    Return the authenticated user when a valid token is supplied.
+    Allow guests when no token is supplied.
+    """
+    if creds is None:
+        return None
 
+    return await current_user(creds=creds, db=db)
 def require_roles(*roles: Role):
     async def checker(
         user: Profile = Depends(current_user),

@@ -16,6 +16,10 @@ const courseImages: Record<string, string> = {
   "digital-marketing": course2Image,
 };
 
+interface LearningAccess {
+  has_full_access: boolean;
+}
+
 function CourseList({
   title,
   items,
@@ -89,6 +93,7 @@ export default function CourseDetail() {
     });
   };
 
+  // Public course details
   const {
     data: course,
     error,
@@ -96,6 +101,16 @@ export default function CourseDetail() {
   } = useFetch<CD>(
     `/courses/${encodeURIComponent(slug ?? "")}`
   );
+
+  // Student's actual enrollment/access status
+  const {
+    data: learningAccess,
+  } = useFetch<LearningAccess>(
+    `/me/courses/${encodeURIComponent(slug ?? "")}/learn`
+  );
+
+  const hasFullAccess =
+    learningAccess?.has_full_access === true;
 
   if (loading) {
     return (
@@ -221,7 +236,11 @@ export default function CourseDetail() {
               <div className="mt-5 overflow-hidden rounded-xl border border-line bg-surface divide-y divide-line">
                 {modules.map((module, index) => {
                   const isExpanded = expandedModules.has(module.id);
-                  const isLocked = module.is_locked;
+
+                  // Enrolled students can access every module.
+                  // Other students follow the admin's lock setting.
+                  const isLocked =
+                    module.is_locked && !hasFullAccess;
 
                   return (
                     <article key={module.id}>
@@ -279,47 +298,58 @@ export default function CourseDetail() {
                           {module.lessons.length > 0 ? (
                             <ul className="divide-y divide-line">
                               {module.lessons.map(
-                                (lesson, lessonIndex) => (
-                                  <li
-                                    key={lesson.id}
-                                    className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-4"
-                                  >
-                                    <div className="flex min-w-0 items-center gap-3">
-                                      <span className="shrink-0 text-xs font-medium text-ink-muted">
-                                        {String(lessonIndex + 1).padStart(2, "0")}
-                                      </span>
+                                (lesson, lessonIndex) => {
+                                  const lessonLocked =
+                                    isLocked && !lesson.is_preview;
 
-                                      <span className="min-w-0">
-                                        <Link
-                                          to={`/learn/${encodeURIComponent(
-                                            course.slug
-                                          )}/lessons/${lesson.id}`}
-                                          className="break-words text-sm text-ink hover:text-primary hover:underline"
-                                        >
-                                          {lesson.title}
-                                        </Link>
-                                      </span>
-                                    </div>
-
-                                    <div className="flex shrink-0 items-center gap-2">
-                                      {lesson.is_preview && (
-                                        <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-primary">
-                                          Preview
+                                  return (
+                                    <li
+                                      key={lesson.id}
+                                      className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-4"
+                                    >
+                                      <div className="flex min-w-0 items-center gap-3">
+                                        <span className="shrink-0 text-xs font-medium text-ink-muted">
+                                          {String(lessonIndex + 1).padStart(2, "0")}
                                         </span>
-                                      )}
 
-                                      {isLocked && (
-                                        <span
-                                          className="text-ink-muted"
-                                          title="This module is locked"
-                                          aria-label="Locked module"
-                                        >
-                                          <LockIcon locked />
+                                        <span className="min-w-0">
+                                          {lessonLocked ? (
+                                            <span className="break-words text-sm text-ink-muted">
+                                              {lesson.title}
+                                            </span>
+                                          ) : (
+                                            <Link
+                                              to={`/learn/${encodeURIComponent(
+                                                course.slug
+                                              )}/lessons/${lesson.id}`}
+                                              className="break-words text-sm text-ink hover:text-primary hover:underline"
+                                            >
+                                              {lesson.title}
+                                            </Link>
+                                          )}
                                         </span>
-                                      )}
-                                    </div>
-                                  </li>
-                                )
+                                      </div>
+
+                                      <div className="flex shrink-0 items-center gap-2">
+                                        {lesson.is_preview && (
+                                          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-primary">
+                                            Preview
+                                          </span>
+                                        )}
+
+                                        {lessonLocked && (
+                                          <span
+                                            className="text-ink-muted"
+                                            title="This lesson is locked"
+                                            aria-label="Locked lesson"
+                                          >
+                                            <LockIcon locked />
+                                          </span>
+                                        )}
+                                      </div>
+                                    </li>
+                                  );
+                                }
                               )}
                             </ul>
                           ) : (
@@ -421,8 +451,7 @@ export default function CourseDetail() {
 
           <p className="mt-5 text-sm leading-6 text-ink-muted">
             Explore the complete course curriculum and lesson previews.
-            Enrolled students can access lessons according to their
-            course permissions.
+            Enrolled students can access all lessons in the course.
           </p>
 
           <Link

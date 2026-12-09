@@ -21,8 +21,13 @@ from app.schemas import ProfileOut, ProfileUpdate, ProgressIn
 from app.api.v1.public import card
 from app.services.bunny import generate_bunny_playback_url
 
+
 router = APIRouter(prefix="/me", tags=["student"])
 
+
+# --------------------------------------------------
+# PROFILE
+# --------------------------------------------------
 
 def profile_out(p: Profile) -> ProfileOut:
     return ProfileOut(
@@ -35,60 +40,10 @@ def profile_out(p: Profile) -> ProfileOut:
     )
 
 
-@router.get("/lessons/{lesson_id}/playback")
-async def get_lesson_playback(
-    lesson_id: uuid.UUID,
-    user: Profile = Depends(current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    # Find the requested lesson.
-    lesson = await db.get(Lesson, lesson_id)
-
-    if not lesson:
-        raise HTTPException(404, "Lesson not found")
-
-    # Find its module.
-    module = await db.get(Module, lesson.module_id)
-
-    if not module:
-        raise HTTPException(404, "Module not found")
-
-    # Find its course.
-    course = await db.get(Course, module.course_id)
-
-    if (
-        not course
-        or course.deleted_at is not None
-        or course.status != CourseStatus.published
-    ):
-        raise HTTPException(404, "Course not found")
-
-    # Check whether the student purchased the course.
-    enrollment = await _get_enrollment(
-        db,
-        user.id,
-        course.id,
-    )
-
-    # Unpurchased students can only access unlocked modules.
-    if not enrollment and module.is_locked:
-        raise HTTPException(
-            status_code=403,
-            detail="Purchase this course to access this lesson",
-        )
-
-    if not lesson.video_id:
-        raise HTTPException(
-            status_code=404,
-            detail="No video is available for this lesson",
-        )
-
-    # Generate a short-lived signed Bunny embed URL.
-    return generate_bunny_playback_url(lesson.video_id)
-
-
 @router.get("", response_model=ProfileOut)
-async def me(user: Profile = Depends(current_user)):
+async def me(
+    user: Profile = Depends(current_user),
+):
     return profile_out(user)
 
 
@@ -102,6 +57,10 @@ async def update_me(
 
     return profile_out(user)
 
+
+# --------------------------------------------------
+# ENROLLMENT AND ACCESS HELPERS
+# --------------------------------------------------
 
 async def _get_enrollment(
     db: AsyncSession,
@@ -117,26 +76,125 @@ async def _get_enrollment(
     )
 
 
+def _can_access_lesson(
+    lesson: Lesson,
+    module: Module,
+    has_full_access: bool,
+) -> bool:
+    """
+    Access is granted when:
+    1. Student has an active enrollment.
+    2. The module is unlocked.
+    3. The individual lesson is marked as a preview.
+    """
+    return (
+        has_full_access
+        or not module.is_locked
+        or lesson.is_preview
+    )
+
+
 async def _get_course(
     db: AsyncSession,
     slug: str,
 ):
-    return (
-        await db.execute(
-            select(Course)
-            .where(
-                Course.slug == slug,
-                Course.deleted_at.is_(None),
-                Course.status == CourseStatus.published,
-            )
-            .options(
-                selectinload(Course.modules)
-                .selectinload(Module.lessons)
-                .selectinload(Lesson.resources)
-            )
+    result = await db.execute(
+        select(Course)
+        .where(
+            Course.slug == slug,
+            Course.deleted_at.is_(None),
+            Course.status == CourseStatus.published,
         )
-    ).unique().scalar_one_or_none()
+        .options(
+            selectinload(Course.modules)
+            .selectinload(Module.lessons)
+            .selectinload(Lesson.resources)
+        )
+    )
 
+    return result.unique().scalar_one_or_none()
+
+
+async def _get_lesson_context(
+    db: AsyncSession,
+    lesson_id: uuid.UUID,
+):
+    lesson = await db.get(Lesson, lesson_id)
+
+    if not lesson:
+        raise HTTPException(
+            status_code=404,
+            detail="Lesson not found",
+        )
+
+    module = await db.get(Module, lesson.module_id)
+
+    if not module:
+        raise HTTPException(
+            status_code=404,
+            detail="Module not found",
+        )
+
+    course = await db.get(Course, module.course_id)
+
+    if (
+        not course
+        or course.deleted_at is not None
+        or course.status != CourseStatus.published
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Course not found",
+        )
+
+    return lesson, module, course
+
+
+# --------------------------------------------------
+# BUNNY VIDEO PLAYBACK
+# --------------------------------------------------
+
+@router.get("/lessons/{lesson_id}/playback")
+async def get_lesson_playback(
+    lesson_id: uuid.UUID,
+    user: Profile = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    lesson, module, course = await _get_lesson_context(
+        db,
+        lesson_id,
+    )
+
+    enrollment = await _get_enrollment(
+        db,
+        user.id,
+        course.id,
+    )
+
+    has_full_access = enrollment is not None
+
+    if not _can_access_lesson(
+        lesson,
+        module,
+        has_full_access,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Purchase this course to access this lesson",
+        )
+
+    if not lesson.video_id:
+        raise HTTPException(
+            status_code=404,
+            detail="No video is available for this lesson",
+        )
+
+    return generate_bunny_playback_url(lesson.video_id)
+
+
+# --------------------------------------------------
+# STUDENT PURCHASED COURSES
+# --------------------------------------------------
 
 @router.get("/courses")
 async def my_courses(
@@ -146,7 +204,10 @@ async def my_courses(
     rows = (
         await db.execute(
             select(Course, Enrollment)
-            .join(Enrollment, Enrollment.course_id == Course.id)
+            .join(
+                Enrollment,
+                Enrollment.course_id == Course.id,
+            )
             .where(
                 Enrollment.user_id == user.id,
                 Enrollment.is_active.is_(True),
@@ -198,6 +259,10 @@ async def my_courses(
     return out
 
 
+# --------------------------------------------------
+# STUDENT LEARNING CURRICULUM
+# --------------------------------------------------
+
 @router.get("/courses/{slug}/learn")
 async def learn(
     slug: str,
@@ -207,7 +272,10 @@ async def learn(
     course = await _get_course(db, slug)
 
     if not course:
-        raise HTTPException(404, "Course not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Course not found",
+        )
 
     enrollment = await _get_enrollment(
         db,
@@ -217,28 +285,41 @@ async def learn(
 
     has_full_access = enrollment is not None
 
-    # If the student has not purchased the course,
-    # check whether at least one module is unlocked.
+    # Unenrolled students need at least one accessible lesson.
+    # An unlocked module or an individual preview lesson grants access.
     if not has_full_access and not any(
-        not module.is_locked for module in course.modules
+        _can_access_lesson(lesson, module, False)
+        for module in course.modules
+        for lesson in module.lessons
     ):
         raise HTTPException(
-            403,
-            "Purchase this course to access its learning content",
+            status_code=403,
+            detail="Purchase this course to access its learning content",
         )
 
-    progress_rows = (
-        await db.scalars(
-            select(LessonProgress).where(
-                LessonProgress.user_id == user.id
+    # Collect only lesson IDs belonging to this course.
+    lesson_ids = [
+        lesson.id
+        for module in course.modules
+        for lesson in module.lessons
+    ]
+
+    progress = {}
+
+    if lesson_ids:
+        progress_rows = (
+            await db.scalars(
+                select(LessonProgress).where(
+                    LessonProgress.user_id == user.id,
+                    LessonProgress.lesson_id.in_(lesson_ids),
+                )
             )
-        )
-    ).all()
+        ).all()
 
-    progress = {
-        item.lesson_id: item
-        for item in progress_rows
-    }
+        progress = {
+            item.lesson_id: item
+            for item in progress_rows
+        }
 
     modules_out = []
 
@@ -246,10 +327,6 @@ async def learn(
         course.modules,
         key=lambda item: item.sort_order,
     ):
-        # Hide locked modules completely from unpaid students.
-        if module.is_locked and not has_full_access:
-            continue
-
         lessons_out = []
 
         for lesson in sorted(
@@ -258,8 +335,14 @@ async def learn(
         ):
             lesson_progress = progress.get(lesson.id)
 
-            lessons_out.append(
-                {
+            can_access = _can_access_lesson(
+                lesson,
+                module,
+                has_full_access,
+            )
+
+            if can_access:
+                lesson_data = {
                     "id": lesson.id,
                     "title": lesson.title,
                     "description": lesson.description,
@@ -285,14 +368,31 @@ async def learn(
                         else False
                     ),
                 }
-            )
+            else:
+                # Keep the lesson title visible, but hide protected content.
+                lesson_data = {
+                    "id": lesson.id,
+                    "title": lesson.title,
+                    "description": None,
+                    "has_video": False,
+                    "duration_seconds": lesson.duration_seconds,
+                    "is_preview": lesson.is_preview,
+                    "is_locked": True,
+                    "resources": [],
+                    "position_seconds": 0,
+                    "completed": False,
+                }
+
+            lessons_out.append(lesson_data)
 
         modules_out.append(
             {
                 "id": module.id,
                 "title": module.title,
                 "sort_order": module.sort_order,
-                "is_locked": module.is_locked,
+                "is_locked": (
+                    module.is_locked and not has_full_access
+                ),
                 "lessons": lessons_out,
             }
         )
@@ -305,6 +405,10 @@ async def learn(
     }
 
 
+# --------------------------------------------------
+# SAVE LESSON PROGRESS
+# --------------------------------------------------
+
 @router.put("/lessons/{lesson_id}/progress")
 async def save_progress(
     lesson_id: uuid.UUID,
@@ -312,24 +416,10 @@ async def save_progress(
     user: Profile = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    lesson = await db.get(Lesson, lesson_id)
-
-    if not lesson:
-        raise HTTPException(404, "Lesson not found")
-
-    module = await db.get(Module, lesson.module_id)
-
-    if not module:
-        raise HTTPException(404, "Module not found")
-
-    course = await db.get(Course, module.course_id)
-
-    if (
-        not course
-        or course.deleted_at is not None
-        or course.status != CourseStatus.published
-    ):
-        raise HTTPException(404, "Course not found")
+    lesson, module, course = await _get_lesson_context(
+        db,
+        lesson_id,
+    )
 
     enrollment = await _get_enrollment(
         db,
@@ -337,12 +427,16 @@ async def save_progress(
         course.id,
     )
 
-    # Unpurchased students cannot access lessons
-    # inside locked modules.
-    if not enrollment and module.is_locked:
+    has_full_access = enrollment is not None
+
+    if not _can_access_lesson(
+        lesson,
+        module,
+        has_full_access,
+    ):
         raise HTTPException(
-            403,
-            "Purchase this course to access this module",
+            status_code=403,
+            detail="Purchase this course to access this lesson",
         )
 
     progress = await db.scalar(

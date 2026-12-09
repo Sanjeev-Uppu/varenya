@@ -1,3 +1,5 @@
+ 
+import uuid
 
 import time
 from collections import defaultdict
@@ -7,7 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-
+from app.core.deps import optional_current_user
+from app.services.bunny import generate_bunny_playback_url
 from app.core.db import get_db
 from app.models import (
     FAQ,
@@ -15,9 +18,13 @@ from app.models import (
     ContactSubmission,
     Course,
     CourseStatus,
+    Enrollment,
     HomepageSection,
     Level,
+    Lesson,
+    LessonProgress,
     Module,
+    Profile,
     Testimonial,
 )
 from app.schemas import (
@@ -162,7 +169,199 @@ async def course_detail(
 
     return detail(course)
 
+@router.get("/courses/{slug}/learn")
+async def public_course_learning(
+    slug: str,
+    user: Profile | None = Depends(optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = (
+        await db.execute(
+            select(Course)
+            .where(
+                Course.slug == slug,
+                Course.status == CourseStatus.published,
+                Course.deleted_at.is_(None),
+            )
+            .options(
+                selectinload(Course.modules)
+                .selectinload(Module.lessons)
+                .selectinload(Lesson.resources)
+            )
+        )
+    ).unique().scalar_one_or_none()
 
+    if not course:
+        raise HTTPException(404, "Course not found")
+
+    has_full_access = False
+
+    if user:
+        enrollment = await db.scalar(
+            select(Enrollment).where(
+                Enrollment.user_id == user.id,
+                Enrollment.course_id == course.id,
+                Enrollment.is_active.is_(True),
+            )
+        )
+        has_full_access = enrollment is not None
+
+    lesson_ids = [
+        lesson.id
+        for module in course.modules
+        for lesson in module.lessons
+    ]
+
+    progress = {}
+
+    if user and lesson_ids:
+        progress_rows = (
+            await db.scalars(
+                select(LessonProgress).where(
+                    LessonProgress.user_id == user.id,
+                    LessonProgress.lesson_id.in_(lesson_ids),
+                )
+            )
+        ).all()
+
+        progress = {
+            item.lesson_id: item
+            for item in progress_rows
+        }
+
+    modules_out = []
+
+    for module in sorted(
+        course.modules,
+        key=lambda item: item.sort_order,
+    ):
+        lessons_out = []
+
+        for lesson in sorted(
+            module.lessons,
+            key=lambda item: item.sort_order,
+        ):
+            can_access = (
+                has_full_access
+                or not module.is_locked
+                or lesson.is_preview
+            )
+
+            lesson_progress = progress.get(lesson.id)
+
+            if can_access:
+                lesson_data = {
+                    "id": lesson.id,
+                    "title": lesson.title,
+                    "description": lesson.description,
+                    "has_video": bool(lesson.video_id),
+                    "duration_seconds": lesson.duration_seconds,
+                    "is_preview": lesson.is_preview,
+                    "is_locked": False,
+                    "resources": [
+                        {
+                            "id": resource.id,
+                            "title": resource.title,
+                        }
+                        for resource in lesson.resources
+                    ],
+                    "position_seconds": (
+                        lesson_progress.position_seconds
+                        if lesson_progress else 0
+                    ),
+                    "completed": (
+                        lesson_progress.completed
+                        if lesson_progress else False
+                    ),
+                }
+            else:
+                lesson_data = {
+                    "id": lesson.id,
+                    "title": lesson.title,
+                    "description": None,
+                    "has_video": False,
+                    "duration_seconds": lesson.duration_seconds,
+                    "is_preview": lesson.is_preview,
+                    "is_locked": True,
+                    "resources": [],
+                    "position_seconds": 0,
+                    "completed": False,
+                }
+
+            lessons_out.append(lesson_data)
+
+        modules_out.append({
+            "id": module.id,
+            "title": module.title,
+            "sort_order": module.sort_order,
+            "is_locked": module.is_locked and not has_full_access,
+            "lessons": lessons_out,
+        })
+
+    return {
+        "id": course.id,
+        "title": course.title,
+        "has_full_access": has_full_access,
+        "modules": modules_out,
+    }
+
+
+@router.get("/lessons/{lesson_id}/playback")
+async def public_lesson_playback(
+    lesson_id: uuid.UUID,
+    user: Profile | None = Depends(optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    lesson = await db.get(Lesson, lesson_id)
+
+    if not lesson:
+        raise HTTPException(404, "Lesson not found")
+
+    module = await db.get(Module, lesson.module_id)
+
+    if not module:
+        raise HTTPException(404, "Module not found")
+
+    course = await db.get(Course, module.course_id)
+
+    if (
+        not course
+        or course.status != CourseStatus.published
+        or course.deleted_at is not None
+    ):
+        raise HTTPException(404, "Course not found")
+
+    has_full_access = False
+
+    if user:
+        enrollment = await db.scalar(
+            select(Enrollment).where(
+                Enrollment.user_id == user.id,
+                Enrollment.course_id == course.id,
+                Enrollment.is_active.is_(True),
+            )
+        )
+        has_full_access = enrollment is not None
+
+    can_access = (
+        has_full_access
+        or not module.is_locked
+        or lesson.is_preview
+    )
+
+    if not can_access:
+        raise HTTPException(
+            status_code=403,
+            detail="Purchase this course to access this lesson",
+        )
+
+    if not lesson.video_id:
+        raise HTTPException(
+            status_code=404,
+            detail="No video is available for this lesson",
+        )
+
+    return generate_bunny_playback_url(lesson.video_id)
 @router.get("/categories", response_model=list[CategoryOut])
 async def categories(
     db: AsyncSession = Depends(get_db),
