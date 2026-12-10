@@ -1,7 +1,9 @@
 
 import uuid
+from pathlib import Path
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +26,8 @@ from app.models import (
     Payment,
     PaymentStatus,
     Profile,
+    StorageAsset,
+    LessonResource,
     Testimonial,
 )
 from app.schemas import (
@@ -46,6 +50,8 @@ from app.schemas import (
     TestimonialOut,
 )
 from app.services.audit import audit
+from app.services.bunny import create_and_upload_bunny_video
+from app.services.storage import upload_file, delete_file
 
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -617,6 +623,340 @@ async def reorder_lessons(
 
         if lesson and lesson.module_id == module_id:
             lesson.sort_order = index
+
+
+
+
+# ---------- course and lesson media uploads ----------
+
+COURSE_THUMBNAIL_BUCKET = "course-thumbnails"
+LESSON_RESOURCE_BUCKET = "lesson-resources"
+
+MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024
+MAX_RESOURCE_BYTES = 50 * 1024 * 1024
+
+ALLOWED_THUMBNAIL_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+}
+
+ALLOWED_RESOURCE_TYPES = {
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/msword",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.ms-excel",
+    "text/plain",
+    "application/zip",
+}
+
+
+async def _read_upload_limited(
+    file: UploadFile,
+    max_bytes: int,
+) -> bytes:
+    """Read an upload while enforcing a hard byte limit."""
+    chunks: list[bytes] = []
+    total = 0
+
+    try:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=f"File is too large. Maximum size is {max_bytes // (1024 * 1024)} MB.",
+                )
+
+            chunks.append(chunk)
+    finally:
+        await file.close()
+
+    if total == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The uploaded file is empty.",
+        )
+
+    return b"".join(chunks)
+
+
+def _safe_filename(filename: str | None) -> str:
+    name = Path(filename or "upload").name.strip()
+    # Avoid path traversal and control characters in storage object names.
+    name = "".join(ch for ch in name if ch.isalnum() or ch in "._- ")
+    name = name.strip(" .")
+    return name[:180] or "upload"
+
+
+def _supabase_public_url(bucket: str, object_key: str) -> str:
+    settings = get_settings()
+    base_url = settings.supabase_url.rstrip("/")
+    encoded_key = quote(object_key, safe="/")
+    return f"{base_url}/storage/v1/object/public/{bucket}/{encoded_key}"
+
+
+@router.post("/courses/{course_id}/thumbnail")
+async def upload_course_thumbnail(
+    course_id: uuid.UUID,
+    file: UploadFile = File(...),
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    course = await _course(db, course_id)
+
+    content_type = (file.content_type or "").lower().split(";")[0].strip()
+    extension = ALLOWED_THUMBNAIL_TYPES.get(content_type)
+    if not extension:
+        await file.close()
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Upload a JPG, PNG, or WEBP image.",
+        )
+
+    content = await _read_upload_limited(file, MAX_THUMBNAIL_BYTES)
+    object_key = f"courses/{course.id}/{uuid.uuid4().hex}{extension}"
+
+    await upload_file(
+        bucket=COURSE_THUMBNAIL_BUCKET,
+        object_key=object_key,
+        file_content=content,
+        content_type=content_type,
+    )
+
+    course.thumbnail_url = _supabase_public_url(
+        COURSE_THUMBNAIL_BUCKET,
+        object_key,
+    )
+    await db.flush()
+
+    await audit(
+        db,
+        user.id,
+        "upload_thumbnail",
+        "course",
+        str(course.id),
+        object_key=object_key,
+    )
+
+    return {
+        "thumbnail_url": course.thumbnail_url,
+        "object_key": object_key,
+    }
+
+
+@router.post("/lessons/{lesson_id}/video")
+async def upload_lesson_video(
+    lesson_id: uuid.UUID,
+    file: UploadFile = File(...),
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    lesson = await db.get(Lesson, lesson_id)
+    if not lesson:
+        await file.close()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lesson not found.",
+        )
+
+    content_type = (file.content_type or "").lower().split(";")[0].strip()
+    if not (content_type.startswith("video/") or content_type == "application/octet-stream"):
+        await file.close()
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Upload a supported video file.",
+        )
+
+    filename = _safe_filename(file.filename)
+    title = f"{lesson.title} - {filename}"
+
+    # Bunny receives the file as a stream; it is not buffered in application memory.
+    video_id = await create_and_upload_bunny_video(
+        title=title[:200],
+        file=file,
+    )
+
+    lesson.video_id = video_id
+    await db.flush()
+
+    await audit(
+        db,
+        user.id,
+        "upload_video",
+        "lesson",
+        str(lesson.id),
+        video_id=video_id,
+    )
+
+    return {
+        "video_id": video_id,
+        "has_video": True,
+    }
+
+
+@router.post("/lessons/{lesson_id}/resources", status_code=201)
+async def upload_lesson_resource(
+    lesson_id: uuid.UUID,
+    file: UploadFile = File(...),
+    title: str | None = Form(default=None),
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    lesson = await db.get(Lesson, lesson_id)
+    if not lesson:
+        await file.close()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lesson not found.",
+        )
+
+    content_type = (file.content_type or "").lower().split(";")[0].strip()
+    if content_type not in ALLOWED_RESOURCE_TYPES:
+        await file.close()
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="This file type is not supported. Upload PDF, Office documents, ZIP, or TXT files.",
+        )
+
+    content = await _read_upload_limited(file, MAX_RESOURCE_BYTES)
+    filename = _safe_filename(file.filename)
+    extension = Path(filename).suffix.lower()
+    object_key = (
+        f"lessons/{lesson.id}/resources/"
+        f"{uuid.uuid4().hex}{extension}"
+    )
+
+    await upload_file(
+        bucket=LESSON_RESOURCE_BUCKET,
+        object_key=object_key,
+        file_content=content,
+        content_type=content_type or "application/octet-stream",
+    )
+
+    asset = StorageAsset(
+        object_key=object_key,
+        filename=filename,
+        content_type=content_type or "application/octet-stream",
+        size_bytes=len(content),
+        kind="document",
+        status="ready",
+        uploaded_by=user.id,
+    )
+    db.add(asset)
+    await db.flush()
+
+    resource = LessonResource(
+        lesson_id=lesson.id,
+        asset_id=asset.id,
+        title=(title or "").strip()[:250] or filename,
+    )
+    db.add(resource)
+    await db.flush()
+
+    await audit(
+        db,
+        user.id,
+        "upload_resource",
+        "lesson_resource",
+        str(resource.id),
+        lesson_id=str(lesson.id),
+        asset_id=str(asset.id),
+    )
+
+    return {
+        "id": str(resource.id),
+        "lesson_id": str(lesson.id),
+        "title": resource.title,
+        "filename": asset.filename,
+        "content_type": asset.content_type,
+        "size_bytes": asset.size_bytes,
+    }
+
+
+@router.get("/lessons/{lesson_id}/resources")
+async def list_lesson_resources(
+    lesson_id: uuid.UUID,
+    _: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    lesson = await db.get(Lesson, lesson_id)
+    if not lesson:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lesson not found.",
+        )
+
+    result = await db.execute(
+        select(LessonResource, StorageAsset)
+        .join(StorageAsset, StorageAsset.id == LessonResource.asset_id)
+        .where(
+            LessonResource.lesson_id == lesson_id,
+            StorageAsset.deleted_at.is_(None),
+        )
+        .order_by(LessonResource.created_at.asc())
+    )
+
+    return [
+        {
+            "id": str(resource.id),
+            "lesson_id": str(resource.lesson_id),
+            "title": resource.title,
+            "filename": asset.filename,
+            "content_type": asset.content_type,
+            "size_bytes": asset.size_bytes,
+        }
+        for resource, asset in result.all()
+    ]
+
+
+@router.delete("/lesson-resources/{resource_id}", status_code=204)
+async def delete_lesson_resource(
+    resource_id: uuid.UUID,
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(LessonResource, StorageAsset)
+        .join(StorageAsset, StorageAsset.id == LessonResource.asset_id)
+        .where(LessonResource.id == resource_id)
+    )
+    row = result.first()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lesson resource not found.",
+        )
+
+    resource, asset = row
+
+    # Delete the remote object before removing its database metadata.
+    await delete_file(
+        bucket=LESSON_RESOURCE_BUCKET,
+        object_key=asset.object_key,
+    )
+
+    await audit(
+        db,
+        user.id,
+        "delete_resource",
+        "lesson_resource",
+        str(resource.id),
+        asset_id=str(asset.id),
+    )
+
+    await db.delete(resource)
+    await db.delete(asset)
+    await db.flush()
+
 
 
 # ---------- simple content resources ----------

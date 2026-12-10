@@ -16,8 +16,11 @@ from app.models import (
     LessonProgress,
     Module,
     Profile,
+    LessonResource,
+    StorageAsset,
 )
 from app.schemas import ProfileOut, ProfileUpdate, ProgressIn
+from app.services.storage import create_signed_url
 from app.api.v1.public import card
 from app.services.bunny import generate_bunny_playback_url
 
@@ -463,4 +466,76 @@ async def save_progress(
     return {
         "position_seconds": progress.position_seconds,
         "completed": bool(progress.completed),
+    }
+
+
+# --------------------------------------------------
+# SECURE LESSON RESOURCE ACCESS
+# --------------------------------------------------
+
+LESSON_RESOURCE_BUCKET = "lesson-resources"
+
+
+@router.get("/lesson-resources/{resource_id}/download")
+async def get_lesson_resource_download(
+    resource_id: uuid.UUID,
+    user: Profile = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(LessonResource, StorageAsset)
+        .join(
+            StorageAsset,
+            StorageAsset.id == LessonResource.asset_id,
+        )
+        .where(
+            LessonResource.id == resource_id,
+            StorageAsset.deleted_at.is_(None),
+            StorageAsset.status == "ready",
+        )
+    )
+
+    row = result.first()
+
+    if not row:
+        raise HTTPException(
+            status_code=404,
+            detail="Lesson resource not found.",
+        )
+
+    resource, asset = row
+
+    lesson, module, course = await _get_lesson_context(
+        db,
+        resource.lesson_id,
+    )
+
+    enrollment = await _get_enrollment(
+        db,
+        user.id,
+        course.id,
+    )
+
+    has_full_access = enrollment is not None
+
+    if not _can_access_lesson(
+        lesson,
+        module,
+        has_full_access,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Purchase this course to access this resource.",
+        )
+
+    signed_url = await create_signed_url(
+        bucket=LESSON_RESOURCE_BUCKET,
+        object_key=asset.object_key,
+        expires_in=300,
+    )
+
+    return {
+        "url": signed_url,
+        "filename": asset.filename,
+        "content_type": asset.content_type,
     }

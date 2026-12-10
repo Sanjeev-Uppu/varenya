@@ -106,10 +106,26 @@ export function Login() {
         onSubmit={handleSubmit(async (v) => {
           setErr(null);
 
-          const { error } = await supabase.auth.signInWithPassword({
-            email: v.email,
-            password: v.password,
-          });
+const { data, error } = await supabase.auth.signInWithPassword({
+  email: v.email,
+  password: v.password,
+});
+
+console.log("LOGIN AUTH TEST:", {
+  hasUser: !!data.user,
+  hasSession: !!data.session,
+  hasAccessToken: !!data.session?.access_token,
+  error: error?.message ?? null,
+});
+
+const { data: sessionData, error: sessionError } =
+  await supabase.auth.getSession();
+
+console.log("SESSION STORAGE TEST:", {
+  hasSession: !!sessionData.session,
+  hasAccessToken: !!sessionData.session?.access_token,
+  error: sessionError?.message ?? null,
+});
 
           if (error) {
             setErr(

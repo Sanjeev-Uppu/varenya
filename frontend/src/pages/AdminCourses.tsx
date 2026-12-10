@@ -15,6 +15,8 @@ import {
   ChevronUp,
   ChevronDown,
   Video,
+  Upload,
+  FileText,
 } from "lucide-react";
 
 import {
@@ -30,6 +32,15 @@ import {
 type AdminCourse = Course & {
   status: "draft" | "published" | string;
   enrollment_count?: number;
+};
+
+type LessonResource = {
+  id: string;
+  lesson_id: string;
+  title: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
 };
 
 type CurriculumLesson = {
@@ -187,6 +198,10 @@ export default function AdminCourses() {
   const [modules, setModules] = useState<CurriculumModule[]>([]);
   const [deletedModuleIds, setDeletedModuleIds] = useState<string[]>([]);
   const [deletedLessonIds, setDeletedLessonIds] = useState<string[]>([]);
+  const [lessonResources, setLessonResources] = useState<Record<string, LessonResource[]>>({});
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+  const [pendingThumbnail, setPendingThumbnail] = useState<File | null>(null);
+  const [thumbnailPreview, setThumbnailPreview] = useState<string>("");
 
   const pageSize = 20;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -239,6 +254,9 @@ export default function AdminCourses() {
     setModules([]);
     setDeletedModuleIds([]);
     setDeletedLessonIds([]);
+    setLessonResources({});
+    setPendingThumbnail(null);
+    setThumbnailPreview("");
     setError("");
     setSuccess("");
     setModalOpen(true);
@@ -254,6 +272,8 @@ export default function AdminCourses() {
       );
 
       setEditingId(courseId);
+      setPendingThumbnail(null);
+      setThumbnailPreview("");
       setForm(createForm(response.data));
       setModules(
         (response.data.modules ?? []).map((module) => ({
@@ -272,6 +292,22 @@ export default function AdminCourses() {
       );
       setDeletedModuleIds([]);
       setDeletedLessonIds([]);
+      setLessonResources({});
+      const resourceEntries = await Promise.all(
+        (response.data.modules ?? []).flatMap((module) =>
+          (module.lessons ?? []).filter((lesson) => Boolean(lesson.id)).map(async (lesson) => {
+            try {
+              const resourceResponse = await api.get<LessonResource[]>(
+                `/admin/lessons/${lesson.id}/resources`,
+              );
+              return [lesson.id as string, resourceResponse.data] as const;
+            } catch {
+              return [lesson.id as string, [] as LessonResource[]] as const;
+            }
+          }),
+        ),
+      );
+      setLessonResources(Object.fromEntries(resourceEntries));
       setModalOpen(true);
     } catch (err) {
       setError(errorMessage(err));
@@ -286,6 +322,124 @@ export default function AdminCourses() {
       ...previous,
       [key]: value,
     }));
+  }
+
+  async function uploadThumbnail(file?: File) {
+    if (!file) return;
+    if (!file.type || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Choose a JPG, PNG, or WEBP image.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError("Thumbnail must be 10 MB or smaller.");
+      return;
+    }
+
+    // New courses do not have an ID yet. Keep the file and upload it as soon
+    // as the course record is created in handleSubmit.
+    if (!editingId) {
+      setPendingThumbnail(file);
+      setThumbnailPreview(URL.createObjectURL(file));
+      setSuccess("Thumbnail selected. It will upload when you save the course.");
+      setError("");
+      return;
+    }
+
+    const data = new FormData();
+    data.append("file", file);
+    setUploadingKey("thumbnail");
+    setError("");
+    setSuccess("");
+    try {
+      const response = await api.post<{ thumbnail_url: string }>(
+        `/admin/courses/${editingId}/thumbnail`, data,
+      );
+      if (!response.data?.thumbnail_url) {
+        throw new Error("Upload completed but the server did not return a thumbnail URL.");
+      }
+      updateField("thumbnail_url", response.data.thumbnail_url);
+      setThumbnailPreview(response.data.thumbnail_url);
+      setSuccess("Course thumbnail uploaded and saved successfully.");
+      await loadCourses();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setUploadingKey(null);
+    }
+  }
+
+  async function uploadLessonVideo(lessonId: string | undefined, file?: File) {
+    if (!file) return;
+    if (!lessonId) {
+      setError("Save the course and lesson first, then upload its video.");
+      return;
+    }
+    const data = new FormData();
+    data.append("file", file);
+    const key = `video:${lessonId}`;
+    setUploadingKey(key);
+    setError("");
+    try {
+      const response = await api.post<{ video_id: string; has_video: boolean }>(
+        `/admin/lessons/${lessonId}/video`, data,
+      );
+      setModules((previous) => previous.map((module) => ({
+        ...module,
+        lessons: module.lessons.map((lesson) =>
+          lesson.id === lessonId ? { ...lesson, video_id: response.data.video_id } : lesson,
+        ),
+      })));
+      setSuccess("Lesson video uploaded to Bunny Stream successfully.");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setUploadingKey(null);
+    }
+  }
+
+  async function uploadLessonResource(lessonId: string | undefined, file?: File) {
+    if (!file) return;
+    if (!lessonId) {
+      setError("Save the course and lesson first, then attach lesson resources.");
+      return;
+    }
+    const data = new FormData();
+    data.append("file", file);
+    data.append("title", file.name.replace(/\.[^.]+$/, ""));
+    const key = `resource:${lessonId}`;
+    setUploadingKey(key);
+    setError("");
+    try {
+      const response = await api.post<LessonResource>(
+        `/admin/lessons/${lessonId}/resources`, data,
+      );
+      setLessonResources((previous) => ({
+        ...previous,
+        [lessonId]: [...(previous[lessonId] ?? []), response.data],
+      }));
+      setSuccess("Lesson resource uploaded successfully.");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setUploadingKey(null);
+    }
+  }
+
+  async function deleteLessonResource(resource: LessonResource) {
+    if (!window.confirm(`Delete resource “${resource.filename}”?`)) return;
+    setError("");
+    try {
+      await api.delete(`/admin/lesson-resources/${resource.id}`);
+      setLessonResources((previous) => ({
+        ...previous,
+        [resource.lesson_id]: (previous[resource.lesson_id] ?? []).filter(
+          (item) => item.id !== resource.id,
+        ),
+      }));
+      setSuccess("Lesson resource deleted.");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -367,6 +521,23 @@ export default function AdminCourses() {
 
       if (!courseId) {
         throw new Error("The course was saved, but its ID was not returned.");
+      }
+
+      // Upload a thumbnail selected while creating the course, now that it has an ID.
+      if (!editingId && pendingThumbnail) {
+        const thumbnailData = new FormData();
+        thumbnailData.append("file", pendingThumbnail);
+        setUploadingKey("thumbnail");
+        const thumbnailResponse = await api.post<{ thumbnail_url: string }>(
+          `/admin/courses/${courseId}/thumbnail`, thumbnailData,
+        );
+        if (!thumbnailResponse.data?.thumbnail_url) {
+          throw new Error("Course was created, but the thumbnail upload did not return a URL.");
+        }
+        await api.patch(`/admin/courses/${courseId}`, {
+          thumbnail_url: thumbnailResponse.data.thumbnail_url,
+        });
+        setUploadingKey(null);
       }
 
       // Delete removed curriculum items first.
@@ -459,11 +630,15 @@ export default function AdminCourses() {
       setModules([]);
       setDeletedModuleIds([]);
       setDeletedLessonIds([]);
+      setLessonResources({});
+      setPendingThumbnail(null);
+      setThumbnailPreview("");
 
       await loadCourses();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
+      setUploadingKey(null);
       setSaving(false);
     }
   }
@@ -1041,18 +1216,35 @@ export default function AdminCourses() {
                   />
                 </Field>
 
-                <div className="sm:col-span-2">
-                  <Field label="Thumbnail image URL">
+                <div className="sm:col-span-2 space-y-2">
+                  <Field label="Thumbnail image URL (or upload an image)">
                     <input
                       className={inputClass}
                       type="url"
                       value={form.thumbnail_url}
-                      onChange={(event) =>
-                        updateField("thumbnail_url", event.target.value)
-                      }
+                      onChange={(event) => updateField("thumbnail_url", event.target.value)}
                       placeholder="https://example.com/course-image.jpg"
                     />
                   </Field>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-line px-3 py-2 text-sm font-medium text-ink hover:bg-[#F5F0E6]/60">
+                      <Upload size={15} />
+                      {uploadingKey === "thumbnail" ? "Uploading..." : "Upload thumbnail"}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        disabled={uploadingKey !== null || saving}
+                        onChange={(event) => {
+                          void uploadThumbnail(event.target.files?.[0]);
+                          event.currentTarget.value = "";
+                        }}
+                      />
+                    </label>
+                    {!editingId && <span className="text-xs text-ink-muted">Select now; it uploads when you save the new course.</span>}
+                    {(thumbnailPreview || form.thumbnail_url) && <img src={thumbnailPreview || form.thumbnail_url} alt="Course thumbnail preview" className="h-14 w-24 rounded border border-line object-cover" />}
+                    {pendingThumbnail && <span className="text-xs text-ink-muted">{pendingThumbnail.name} · ready to upload</span>}
+                  </div>
                 </div>
 
                 <Field label="Intro video ID">
@@ -1356,25 +1548,49 @@ export default function AdminCourses() {
                                         </Field>
                                       </div>
 
-                                      <div className="sm:col-span-2">
-                                        <Field label="Bunny Stream video ID">
+                                      <div className="sm:col-span-2 space-y-2">
+                                        <Field label="Bunny Stream video ID (or upload a video)">
                                           <div className="relative">
-                                            <Video
-                                              size={16}
-                                              className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
-                                            />
+                                            <Video size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted" />
                                             <input
                                               className={`${inputClass} pl-9`}
                                               value={lesson.video_id}
-                                              onChange={(event) =>
-                                                updateLesson(moduleIndex, lessonIndex, {
-                                                  video_id: event.target.value,
-                                                })
-                                              }
+                                              onChange={(event) => updateLesson(moduleIndex, lessonIndex, { video_id: event.target.value })}
                                               placeholder="Paste Bunny Stream video GUID"
                                             />
                                           </div>
                                         </Field>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <label className={`inline-flex items-center gap-2 rounded-md border border-line px-3 py-2 text-sm ${lesson.id ? "cursor-pointer hover:bg-[#F5F0E6]/60" : "cursor-not-allowed opacity-50"}`}>
+                                            <Upload size={15} />
+                                            {uploadingKey === `video:${lesson.id}` ? "Uploading video..." : "Upload video to Bunny"}
+                                            <input type="file" accept="video/*" className="sr-only" disabled={!lesson.id || uploadingKey !== null} onChange={(event) => { void uploadLessonVideo(lesson.id, event.target.files?.[0]); event.currentTarget.value = ""; }} />
+                                          </label>
+                                          {!lesson.id && <span className="text-xs text-ink-muted">Save this lesson before uploading.</span>}
+                                        </div>
+                                      </div>
+
+                                      <div className="sm:col-span-2 space-y-2 rounded-md bg-[#F5F0E6]/40 p-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="text-sm font-medium text-ink">Lesson attachments</span>
+                                          <label className={`inline-flex items-center gap-2 rounded-md border border-line bg-surface px-3 py-2 text-sm ${lesson.id ? "cursor-pointer hover:bg-[#F5F0E6]/60" : "cursor-not-allowed opacity-50"}`}>
+                                            <Upload size={15} />
+                                            {uploadingKey === `resource:${lesson.id}` ? "Uploading..." : "Add PDF / file"}
+                                            <input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip" className="sr-only" disabled={!lesson.id || uploadingKey !== null} onChange={(event) => { void uploadLessonResource(lesson.id, event.target.files?.[0]); event.currentTarget.value = ""; }} />
+                                          </label>
+                                        </div>
+                                        {!lesson.id && <p className="text-xs text-ink-muted">Save this lesson before attaching files.</p>}
+                                        {(lessonResources[lesson.id ?? ""] ?? []).length > 0 ? (
+                                          <ul className="space-y-2">
+                                            {(lessonResources[lesson.id ?? ""] ?? []).map((resource) => (
+                                              <li key={resource.id} className="flex items-center justify-between gap-3 rounded border border-line bg-surface px-3 py-2 text-sm">
+                                                <span className="flex min-w-0 items-center gap-2 text-ink"><FileText size={15} className="shrink-0 text-ink-muted" /><span className="truncate">{resource.title || resource.filename}</span><span className="shrink-0 text-xs text-ink-muted">{(resource.size_bytes / 1024 / 1024).toFixed(2)} MB</span></span>
+                                                <button type="button" onClick={() => void deleteLessonResource(resource)} disabled={uploadingKey !== null} className="shrink-0 text-xs font-medium text-red-700 hover:underline">Remove</button>
+                                              </li>
+                                            ))}
+                                          </ul>
+                                        ) : lesson.id ? <p className="text-xs text-ink-muted">No attachments uploaded.</p> : null}
+                                        <p className="text-xs text-ink-muted">Private attachments are stored securely; student download access is handled separately.</p>
                                       </div>
 
                                       <label className="flex items-center gap-2 text-sm text-ink-muted sm:col-span-2">
@@ -1402,7 +1618,7 @@ export default function AdminCourses() {
                   )}
 
                   <p className="mt-3 text-xs text-ink-muted">
-                    PDF and file attachments are not enabled here yet; they require the backend storage upload workflow.
+                    Uploads are available after the course and lesson have been saved. You can still paste existing image URLs and Bunny Stream video IDs.
                   </p>
                 </div>
               </div>

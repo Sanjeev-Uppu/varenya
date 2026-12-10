@@ -1,8 +1,11 @@
 
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ErrorNote, Spinner } from "../components/ui";
 import BunnyPlayer from "../components/BunnyPlayer";
 import { useFetch } from "../lib/hooks";
+import { api } from "../lib/api";
+import { supabase } from "../lib/supabase";
 
 interface LearningResource {
   id: string;
@@ -62,6 +65,9 @@ function formatProgress(seconds: number): string {
 
 export default function LessonPlayer() {
   const { courseSlug, lessonId } = useParams();
+  const [openingResourceId, setOpeningResourceId] = useState<string | null>(
+    null
+  );
 
   const {
     data: course,
@@ -70,6 +76,80 @@ export default function LessonPlayer() {
   } = useFetch<LearningCourse>(
     `/courses/${encodeURIComponent(courseSlug ?? "")}/learn`
   );
+
+  // Open a lesson resource using a secure, short-lived signed URL.
+
+async function openLessonResource(resourceId: string) {
+  const newTab = window.open("about:blank", "_blank");
+
+  if (newTab) {
+    newTab.opener = null;
+  }
+
+  setOpeningResourceId(resourceId);
+
+  try {
+    // Get the current Supabase session.
+    const { data, error: sessionError } =
+      await supabase.auth.getSession();
+
+    if (sessionError) {
+      throw sessionError;
+    }
+
+    const accessToken = data.session?.access_token;
+
+    // Stop if the user is not authenticated.
+    if (!accessToken) {
+      throw new Error("Your session has expired. Please log in again.");
+    }
+
+    console.log("PDF authentication check:", {
+      hasSession: !!data.session,
+      hasAccessToken: !!accessToken,
+      resourceId,
+    });
+
+    // Explicitly send the Bearer token.
+    const response = await api.get<{
+      url: string;
+      filename?: string;
+      content_type?: string;
+    }>(
+      `/me/lesson-resources/${encodeURIComponent(resourceId)}/download`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
+    );
+
+    const resourceUrl = response.data?.url;
+
+    if (!resourceUrl) {
+      throw new Error("The resource URL was not returned by the server.");
+    }
+
+    if (newTab) {
+      newTab.location.href = resourceUrl;
+    } else {
+      window.location.assign(resourceUrl);
+    }
+  } catch (err) {
+    newTab?.close();
+
+    console.error("Unable to open lesson resource:", err);
+
+    window.alert(
+      err instanceof Error
+        ? err.message
+        : "Unable to open this resource. Please try again."
+    );
+  } finally {
+    setOpeningResourceId(null);
+  }
+}
+
 
   if (loading) {
     return (
@@ -248,18 +328,36 @@ export default function LessonPlayer() {
                   </h2>
 
                   <div className="mt-3 space-y-2">
-                    {currentLesson.resources.map((resource) => (
-                      <div
-                        key={resource.id}
-                        className="flex items-center gap-3 rounded-lg border border-line p-3"
-                      >
-                        <span aria-hidden="true">📄</span>
+                    {currentLesson.resources.map((resource) => {
+                      const isOpening =
+                        openingResourceId === resource.id;
 
-                        <span className="text-sm font-medium">
-                          {resource.title}
-                        </span>
-                      </div>
-                    ))}
+                      return (
+                        <div
+                          key={resource.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line p-3"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span aria-hidden="true">📄</span>
+
+                            <span className="break-words text-sm font-medium">
+                              {resource.title}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openLessonResource(resource.id)
+                            }
+                            disabled={isOpening}
+                            className="btn-outline shrink-0 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {isOpening ? "Opening..." : "Open PDF"}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

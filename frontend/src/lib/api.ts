@@ -9,15 +9,25 @@ export const api = axios.create({
   timeout: 20000,
 });
 
-api.interceptors.request.use(async (cfg) => {
-  const { data } = await supabase.auth.getSession();
 
-  if (data.session) {
-    cfg.headers.Authorization = `Bearer ${data.session.access_token}`;
+api.interceptors.request.use(async (cfg) => {
+  const { data, error } = await supabase.auth.getSession();
+
+  if (error) {
+    console.error("Unable to retrieve Supabase session:", error.message);
+  }
+
+  const accessToken = data.session?.access_token;
+
+  if (accessToken) {
+    cfg.headers.set("Authorization", `Bearer ${accessToken}`);
+  } else {
+    console.warn("No Supabase access token available for API request:", cfg.url);
   }
 
   return cfg;
 });
+
 
 export const errorMessage = (e: unknown): string => {
   if (axios.isAxiosError(e)) {
