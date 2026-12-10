@@ -1,6 +1,6 @@
 
 import uuid
-
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
@@ -199,6 +199,7 @@ async def get_lesson_playback(
 # STUDENT PURCHASED COURSES
 # --------------------------------------------------
 
+
 @router.get("/courses")
 async def my_courses(
     user: Profile = Depends(current_user),
@@ -224,42 +225,153 @@ async def my_courses(
         )
     ).unique().all()
 
-    out = []
+    # Collect all lesson IDs across the student's enrolled courses.
+    course_lesson_ids: dict[uuid.UUID, list[Lesson]] = {}
+    all_lesson_ids: list[uuid.UUID] = []
 
-    for course, enrollment in rows:
-        lesson_ids = [
-            lesson.id
+    for course, _enrollment in rows:
+        lessons = [
+            lesson
             for module in course.modules
             for lesson in module.lessons
         ]
 
-        completed = 0
-
-        if lesson_ids:
-            completed = (
-                await db.scalar(
-                    select(func.count())
-                    .select_from(LessonProgress)
-                    .where(
-                        LessonProgress.user_id == user.id,
-                        LessonProgress.lesson_id.in_(lesson_ids),
-                        LessonProgress.completed.is_(True),
-                    )
-                )
-                or 0
+        lessons.sort(
+            key=lambda lesson: (
+                next(
+                    (
+                        module.sort_order
+                        for module in course.modules
+                        if module.id == lesson.module_id
+                    ),
+                    0,
+                ),
+                lesson.sort_order,
             )
+        )
+
+        course_lesson_ids[course.id] = lessons
+        all_lesson_ids.extend(lesson.id for lesson in lessons)
+
+    # Fetch all progress records in one query.
+    progress_by_lesson: dict[uuid.UUID, LessonProgress] = {}
+
+    if all_lesson_ids:
+        progress_rows = (
+            await db.scalars(
+                select(LessonProgress)
+                .where(
+                    LessonProgress.user_id == user.id,
+                    LessonProgress.lesson_id.in_(all_lesson_ids),
+                )
+                .order_by(LessonProgress.updated_at.desc())
+            )
+        ).all()
+
+        progress_by_lesson = {
+            item.lesson_id: item
+            for item in progress_rows
+        }
+
+    out = []
+
+    for course, enrollment in rows:
+        lessons = course_lesson_ids[course.id]
+
+        completed = sum(
+            1
+            for lesson in lessons
+            if (
+                progress_by_lesson.get(lesson.id)
+                and progress_by_lesson[lesson.id].completed
+            )
+        )
+
+        total = len(lessons)
+
+        progress_percentage = (
+            round((completed / total) * 100)
+            if total
+            else 0
+        )
+
+        # Find the most recently updated lesson in this course.
+        accessed_lessons = [
+            lesson
+            for lesson in lessons
+            if lesson.id in progress_by_lesson
+        ]
+
+        accessed_lessons.sort(
+            key=lambda lesson: (
+                progress_by_lesson[lesson.id].updated_at
+            ),
+            reverse=True,
+        )
+
+        # If the student has not started this course, use its first lesson.
+        last_lesson = (
+            accessed_lessons[0]
+            if accessed_lessons
+            else (lessons[0] if lessons else None)
+        )
+
+        last_progress = (
+            progress_by_lesson.get(last_lesson.id)
+            if last_lesson
+            else None
+        )
+
+        module_title = None
+
+        if last_lesson:
+            module_title = next(
+                (
+                    module.title
+                    for module in course.modules
+                    if module.id == last_lesson.module_id
+                ),
+                None,
+            )
+
+        last_accessed_lesson = None
+
+        if last_lesson:
+            last_accessed_lesson = {
+                "id": str(last_lesson.id),
+                "title": last_lesson.title,
+                "module_title": module_title,
+                "position_seconds": (
+                    last_progress.position_seconds
+                    if last_progress
+                    else 0
+                ),
+                "completed": (
+                    bool(last_progress.completed)
+                    if last_progress
+                    else False
+                ),
+                "updated_at": (
+                    last_progress.updated_at.isoformat()
+                    if last_progress
+                    else None
+                ),
+            }
 
         out.append(
             {
                 "course": card(course),
-                "lessons_total": len(lesson_ids),
+                "lessons_total": total,
                 "lessons_completed": completed,
+                "progress_percentage": progress_percentage,
+                "last_accessed_lesson": last_accessed_lesson,
                 "enrolled_at": enrollment.created_at,
                 "completed_at": enrollment.completed_at,
             }
         )
 
     return out
+
 
 
 # --------------------------------------------------
@@ -412,6 +524,8 @@ async def learn(
 # SAVE LESSON PROGRESS
 # --------------------------------------------------
 
+
+
 @router.put("/lessons/{lesson_id}/progress")
 async def save_progress(
     lesson_id: uuid.UUID,
@@ -453,20 +567,71 @@ async def save_progress(
         progress = LessonProgress(
             user_id=user.id,
             lesson_id=lesson_id,
+            position_seconds=0,
+            completed=False,
         )
         db.add(progress)
 
-    progress.position_seconds = body.position_seconds
+    # Keep the saved position within the lesson duration.
+    position = max(0, body.position_seconds)
 
-    if body.completed is not None:
-        progress.completed = body.completed
+    if lesson.duration_seconds > 0:
+        position = min(position, lesson.duration_seconds)
+
+    progress.position_seconds = position
+
+    # Do not accidentally undo a completed lesson.
+    progress.completed = bool(
+        progress.completed or body.completed
+    )
+
+    await db.flush()
+
+    # Update course completion only for enrolled students.
+    if enrollment:
+        lesson_ids = list(
+            (
+                await db.scalars(
+                    select(Lesson.id)
+                    .join(
+                        Module,
+                        Module.id == Lesson.module_id,
+                    )
+                    .where(Module.course_id == course.id)
+                )
+            ).all()
+        )
+
+        if lesson_ids:
+            completed_count = (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(LessonProgress)
+                    .where(
+                        LessonProgress.user_id == user.id,
+                        LessonProgress.lesson_id.in_(lesson_ids),
+                        LessonProgress.completed.is_(True),
+                    )
+                )
+                or 0
+            )
+
+            if completed_count >= len(lesson_ids):
+                if enrollment.completed_at is None:
+                    enrollment.completed_at = datetime.now(timezone.utc)
+            else:
+                enrollment.completed_at = None
 
     await db.flush()
 
     return {
         "position_seconds": progress.position_seconds,
         "completed": bool(progress.completed),
+        "course_completed": bool(
+            enrollment and enrollment.completed_at
+        ),
     }
+
 
 
 # --------------------------------------------------

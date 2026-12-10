@@ -1,31 +1,58 @@
+
 import { Link } from "react-router-dom";
 
 import { ErrorNote, Spinner } from "../components/ui";
 import { useFetch } from "../lib/hooks";
 import type { Course } from "../lib/api";
 
+interface LastAccessedLesson {
+  id: string;
+  title: string;
+  module_title: string | null;
+  position_seconds: number;
+  completed: boolean;
+  updated_at: string | null;
+}
+
 interface DashboardCourse {
   course: Course;
   lessons_total: number;
   lessons_completed: number;
+  progress_percentage: number;
+  last_accessed_lesson: LastAccessedLesson | null;
+  enrolled_at: string | null;
+  completed_at: string | null;
 }
 
-function getSafeNumber(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, value) : 0;
+function getSafeNumber(value: number | null | undefined): number {
+  return Number.isFinite(value) ? Math.max(0, value ?? 0) : 0;
 }
 
 function getProgress(total: number, completed: number): number {
   const safeTotal = getSafeNumber(total);
   const safeCompleted = getSafeNumber(completed);
 
-  if (safeTotal === 0) {
-    return 0;
-  }
+  if (safeTotal === 0) return 0;
 
   return Math.min(
     100,
     Math.round((safeCompleted / safeTotal) * 100)
   );
+}
+
+function formatPosition(seconds: number): string {
+  const safeSeconds = Math.max(0, Math.floor(seconds || 0));
+  const minutes = Math.floor(safeSeconds / 60);
+  const remainingSeconds = safeSeconds % 60;
+
+  if (minutes >= 60) {
+    const hours = Math.floor(minutes / 60);
+    const remainingMinutes = minutes % 60;
+
+    return `${hours}h ${remainingMinutes}m`;
+  }
+
+  return `${minutes}m ${remainingSeconds}s`;
 }
 
 export default function Dashboard() {
@@ -38,13 +65,6 @@ export default function Dashboard() {
   const courses = Array.isArray(data) ? data : [];
 
   const totalCourses = courses.length;
-
-  const completedCourses = courses.filter((item) => {
-    const total = getSafeNumber(item.lessons_total);
-    const completed = getSafeNumber(item.lessons_completed);
-
-    return total > 0 && completed >= total;
-  }).length;
 
   const totalLessons = courses.reduce(
     (sum, item) => sum + getSafeNumber(item.lessons_total),
@@ -59,6 +79,18 @@ export default function Dashboard() {
         getSafeNumber(item.lessons_total)
       ),
     0
+  );
+
+  const completedCourses = courses.filter((item) => {
+    const total = getSafeNumber(item.lessons_total);
+    const completed = getSafeNumber(item.lessons_completed);
+
+    return total > 0 && completed >= total;
+  }).length;
+
+  const overallProgress = getProgress(
+    totalLessons,
+    completedLessons
   );
 
   return (
@@ -91,13 +123,11 @@ export default function Dashboard() {
 
       {/* Dashboard Content */}
       <section className="container-page py-10 md:py-14">
-        {/* Error State */}
         {error ? (
           <div className="rounded-lg border border-line bg-surface p-6">
             <ErrorNote message={error} />
           </div>
         ) : loading ? (
-          /* Loading State */
           <div
             className="flex min-h-64 items-center justify-center rounded-lg border border-line bg-surface"
             aria-label="Loading your courses"
@@ -106,7 +136,6 @@ export default function Dashboard() {
             <Spinner />
           </div>
         ) : courses.length === 0 ? (
-          /* Empty State */
           <div className="rounded-lg border border-line bg-surface px-6 py-16 text-center md:py-20">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-line text-2xl text-primary">
               ♡
@@ -133,83 +162,101 @@ export default function Dashboard() {
           </div>
         ) : (
           <>
-            {/* Learning Overview */}
-            <section aria-labelledby="learning-overview">
-              <div className="mb-6">
-                <p className="text-sm font-semibold uppercase tracking-wider text-primary">
-                  Your Progress
-                </p>
+            {/* Overall Learning Progress */}
+            <section
+              aria-labelledby="learning-overview"
+              className="rounded-lg border border-line bg-surface p-6 md:p-8"
+            >
+              <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+                <div>
+                  <p className="text-sm font-semibold uppercase tracking-wider text-primary">
+                    Your Progress
+                  </p>
 
-                <h2
-                  id="learning-overview"
-                  className="mt-2 text-2xl font-bold md:text-3xl"
-                >
-                  Learning Overview
-                </h2>
+                  <h2
+                    id="learning-overview"
+                    className="mt-2 text-2xl font-bold md:text-3xl"
+                  >
+                    Learning Overview
+                  </h2>
 
-                <p className="mt-3 text-sm text-ink-muted">
-                  A summary of your enrolled courses and completed lessons.
-                </p>
+                  <p className="mt-3 text-sm text-ink-muted">
+                    Your overall progress across all enrolled courses.
+                  </p>
+                </div>
+
+                <div className="sm:text-right">
+                  <p className="text-4xl font-bold tabular-nums text-primary">
+                    {overallProgress}%
+                  </p>
+                  <p className="mt-1 text-xs text-ink-muted">
+                    Overall completed
+                  </p>
+                </div>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {/* Enrolled Courses */}
-                <div className="rounded-lg border border-primary bg-primary p-6 text-bg">
-                  <p className="text-sm text-bg">
-                    Enrolled Courses
-                  </p>
+              <div
+                className="mt-7 h-3 overflow-hidden rounded-full bg-primary-soft"
+                role="progressbar"
+                aria-label="Overall learning progress"
+                aria-valuenow={overallProgress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className="h-full rounded-full bg-primary transition-[width] duration-300"
+                  style={{ width: `${overallProgress}%` }}
+                />
+              </div>
 
-                  <p className="mt-5 text-4xl font-bold tabular-nums">
+              <p className="mt-3 text-sm text-ink-muted">
+                {completedLessons} of {totalLessons} lessons completed
+              </p>
+
+              <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-primary bg-primary p-5 text-bg">
+                  <p className="text-sm text-bg">Enrolled Courses</p>
+                  <p className="mt-4 text-4xl font-bold tabular-nums">
                     {totalCourses}
                   </p>
-
                   <p className="mt-2 text-xs text-bg">
                     Your learning programs
                   </p>
                 </div>
 
-                {/* Completed Courses */}
-                <div className="rounded-lg border border-line bg-surface p-6">
+                <div className="rounded-lg border border-line p-5">
                   <p className="text-sm text-ink-muted">
                     Completed Courses
                   </p>
-
-                  <p className="mt-5 text-4xl font-bold tabular-nums">
+                  <p className="mt-4 text-4xl font-bold tabular-nums">
                     {completedCourses}
                   </p>
-
                   <p className="mt-2 text-xs text-ink-muted">
                     Courses completed
                   </p>
                 </div>
 
-                {/* Completed Lessons */}
-                <div className="rounded-lg border border-line bg-surface p-6">
+                <div className="rounded-lg border border-line p-5">
                   <p className="text-sm text-ink-muted">
                     Completed Lessons
                   </p>
-
-                  <p className="mt-5 text-4xl font-bold tabular-nums">
+                  <p className="mt-4 text-4xl font-bold tabular-nums">
                     {completedLessons}
                   </p>
-
                   <p className="mt-2 text-xs text-ink-muted">
-                    Lessons completed across courses
+                    Lessons completed
                   </p>
                 </div>
 
-                {/* Total Lessons */}
-                <div className="rounded-lg border border-line bg-surface p-6">
+                <div className="rounded-lg border border-line p-5">
                   <p className="text-sm text-ink-muted">
                     Total Lessons
                   </p>
-
-                  <p className="mt-5 text-4xl font-bold tabular-nums">
+                  <p className="mt-4 text-4xl font-bold tabular-nums">
                     {totalLessons}
                   </p>
-
                   <p className="mt-2 text-xs text-ink-muted">
-                    Lessons in your enrolled courses
+                    Across enrolled courses
                   </p>
                 </div>
               </div>
@@ -240,12 +287,24 @@ export default function Dashboard() {
               <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
                 {courses.map((item) => {
                   const total = getSafeNumber(item.lessons_total);
+
                   const completed = Math.min(
                     getSafeNumber(item.lessons_completed),
                     total
                   );
 
                   const progress = getProgress(total, completed);
+
+                  const lastLesson = item.last_accessed_lesson;
+
+const continueUrl = lastLesson
+  ? `/learn/${encodeURIComponent(
+      item.course.slug
+    )}/lessons/${encodeURIComponent(lastLesson.id)}`
+  : `/courses/${encodeURIComponent(item.course.slug)}`;
+
+                  const isCourseCompleted =
+                    total > 0 && completed >= total;
 
                   return (
                     <article
@@ -273,7 +332,7 @@ export default function Dashboard() {
                       </div>
 
                       {/* Course Progress */}
-                      <div className="mt-8">
+                      <div className="mt-7">
                         <div className="mb-3 flex items-center justify-between gap-3 text-sm">
                           <span className="text-ink-muted">
                             Course Progress
@@ -303,16 +362,55 @@ export default function Dashboard() {
                         </p>
                       </div>
 
+                      {/* Last Accessed Lesson */}
+                      <div className="mt-6 min-h-20 rounded-md bg-bg p-4">
+                        <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                          {isCourseCompleted
+                            ? "Course completed"
+                            : "Pick up where you left off"}
+                        </p>
+
+                        {lastLesson ? (
+                          <>
+                            <p className="mt-2 text-sm font-semibold leading-6">
+                              {lastLesson.title}
+                            </p>
+
+                            {lastLesson.module_title && (
+                              <p className="mt-1 text-xs text-ink-muted">
+                                {lastLesson.module_title}
+                              </p>
+                            )}
+
+                            {!lastLesson.completed &&
+                              lastLesson.position_seconds > 0 && (
+                                <p className="mt-2 text-xs text-ink-muted">
+                                  Last saved at{" "}
+                                  {formatPosition(
+                                    lastLesson.position_seconds
+                                  )}
+                                </p>
+                              )}
+                          </>
+                        ) : (
+                          <p className="mt-2 text-sm text-ink-muted">
+                            No lessons are available in this course yet.
+                          </p>
+                        )}
+                      </div>
+
                       {/* Course Action */}
-                      <div className="mt-7 border-t border-line pt-5">
+                      <div className="mt-auto border-t border-line pt-5">
                         <Link
-                          to={`/courses/${encodeURIComponent(item.course.slug)}`}
+                          to={continueUrl}
                           className="btn-primary flex w-full items-center justify-between"
                         >
                           <span>
-                            {progress === 100
+                            {isCourseCompleted
                               ? "Review Course"
-                              : "Continue Learning"}
+                              : lastLesson
+                                ? "Continue Learning"
+                                : "View Course"}
                           </span>
 
                           <span aria-hidden="true">→</span>

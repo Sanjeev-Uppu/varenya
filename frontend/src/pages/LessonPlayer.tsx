@@ -287,7 +287,11 @@ async function openLessonResource(resourceId: string) {
               </Link>
             </div>
           ) : currentLesson.has_video ? (
-            <BunnyPlayer lessonId={currentLesson.id} />
+             <BunnyPlayer
+  key={currentLesson.id}
+  lessonId={currentLesson.id}
+  initialPosition={currentLesson.position_seconds}
+/>
           ) : (
             <div className="flex min-h-[280px] flex-col items-center justify-center rounded-xl border border-line bg-surface p-8 text-center">
               <span className="text-4xl" aria-hidden="true">

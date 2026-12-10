@@ -207,7 +207,11 @@ export default function App() {
                 {/* Protected Lesson Learning Page */}
 <Route
   path="learn/:courseSlug/lessons/:lessonId"
-  element={<LessonPlayer />}
+  element={
+    <Protected>
+      <LessonPlayer />
+    </Protected>
+  }
 />
 
                 {/* 404 */}
