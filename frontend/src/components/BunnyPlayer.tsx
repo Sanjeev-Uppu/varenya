@@ -35,6 +35,10 @@ declare global {
   }
 }
 
+// --------------------------------------------------
+// BUNNY PLAYER.JS SCRIPT LOADER
+// --------------------------------------------------
+
 let playerJsPromise: Promise<void> | null = null;
 
 function loadPlayerJs(): Promise<void> {
@@ -72,28 +76,33 @@ function loadPlayerJs(): Promise<void> {
       reject(new Error("Unable to load the video player."));
     };
 
-    if (!script) {
-      script = document.createElement("script");
-      script.src = scriptUrl;
-      script.async = true;
-      script.addEventListener("load", handleLoad, { once: true });
-      script.addEventListener("error", handleError, { once: true });
-      document.head.appendChild(script);
-      return;
+    if (script) {
+      if (window.playerjs?.Player) {
+        resolve();
+        return;
+      }
+
+      // If an old script element exists without the Player.js API,
+      // replace it so the load event can fire again.
+      script.remove();
     }
 
-    // The script may already have loaded before this component mounted.
-    if (window.playerjs?.Player) {
-      resolve();
-      return;
-    }
+    script = document.createElement("script");
+    script.src = scriptUrl;
+    script.async = true;
 
     script.addEventListener("load", handleLoad, { once: true });
     script.addEventListener("error", handleError, { once: true });
+
+    document.head.appendChild(script);
   });
 
   return playerJsPromise;
 }
+
+// --------------------------------------------------
+// PLAYER EVENT PARSER
+// --------------------------------------------------
 
 function parsePlayerTime(data: unknown): number | null {
   let parsed = data;
@@ -111,7 +120,9 @@ function parsePlayerTime(data: unknown): number | null {
     parsed !== null &&
     "seconds" in parsed
   ) {
-    const seconds = Number((parsed as PlayerJsEvent).seconds);
+    const seconds = Number(
+      (parsed as PlayerJsEvent).seconds
+    );
 
     if (Number.isFinite(seconds) && seconds >= 0) {
       return seconds;
@@ -120,6 +131,10 @@ function parsePlayerTime(data: unknown): number | null {
 
   return null;
 }
+
+// --------------------------------------------------
+// BUNNY PLAYER COMPONENT
+// --------------------------------------------------
 
 export default function BunnyPlayer({
   lessonId,
@@ -137,18 +152,26 @@ export default function BunnyPlayer({
   const lastSaveTimeRef = useRef(0);
   const completedRef = useRef(false);
   const savingRef = useRef(false);
+
   const pendingSaveRef = useRef<{
     position: number;
     completed: boolean;
   } | null>(null);
 
- 
+  // ------------------------------------------------
+  // SAVE LESSON PROGRESS
+  // ------------------------------------------------
 
   const saveProgress = useCallback(
     async (position: number, completed = false) => {
-      if (!lessonId || !Number.isFinite(position)) return;
+      if (!lessonId || !Number.isFinite(position)) {
+        return;
+      }
 
-      const safePosition = Math.max(0, Math.floor(position));
+      const safePosition = Math.max(
+        0,
+        Math.floor(position)
+      );
 
       latestPositionRef.current = safePosition;
 
@@ -161,15 +184,17 @@ export default function BunnyPlayer({
         completed: completedRef.current,
       };
 
-      // Serialize requests. If another save is requested while one is
-      // running, the newest position is sent immediately afterwards.
-      if (savingRef.current) return;
+      // Prevent overlapping progress requests.
+      if (savingRef.current) {
+        return;
+      }
 
       savingRef.current = true;
 
       try {
         while (pendingSaveRef.current) {
           const nextSave = pendingSaveRef.current;
+
           pendingSaveRef.current = null;
 
           await api.put(
@@ -184,7 +209,7 @@ export default function BunnyPlayer({
           lastSaveTimeRef.current = Date.now();
         }
       } catch (err) {
-        // Keep the latest position available for the next save attempt.
+        // Keep the latest position for the next save attempt.
         if (!pendingSaveRef.current) {
           pendingSaveRef.current = {
             position: latestPositionRef.current,
@@ -192,7 +217,10 @@ export default function BunnyPlayer({
           };
         }
 
-        console.error("Unable to save lesson progress:", err);
+        console.error(
+          "Unable to save lesson progress:",
+          err
+        );
       } finally {
         savingRef.current = false;
       }
@@ -200,7 +228,10 @@ export default function BunnyPlayer({
     [lessonId]
   );
 
-  // Load the signed Bunny playback URL.
+  // ------------------------------------------------
+  // LOAD SIGNED PLAYBACK URL
+  // ------------------------------------------------
+
   useEffect(() => {
     let cancelled = false;
 
@@ -215,7 +246,9 @@ export default function BunnyPlayer({
         );
 
         if (!response.data?.playback_url) {
-          throw new Error("Video playback URL was not returned.");
+          throw new Error(
+            "Video playback URL was not returned."
+          );
         }
 
         if (!cancelled) {
@@ -242,6 +275,7 @@ export default function BunnyPlayer({
       0,
       Math.floor(initialPosition || 0)
     );
+
     lastSavedPositionRef.current = -1;
     lastSaveTimeRef.current = 0;
     completedRef.current = false;
@@ -254,17 +288,26 @@ export default function BunnyPlayer({
     };
   }, [lessonId, initialPosition]);
 
-  // Initialize Bunny Player.js and restore the saved position.
+  // ------------------------------------------------
+  // INITIALIZE BUNNY PLAYER.JS
+  // ------------------------------------------------
+
   useEffect(() => {
-    if (!playbackUrl || !iframeRef.current) return;
+    if (!playbackUrl || !iframeRef.current) {
+      return;
+    }
 
     let cancelled = false;
     let player: BunnyPlayerInstance | null = null;
 
-    const handleTimeUpdate = (data?: unknown) => {
-      const eventPosition = parsePlayerTime(data);
+    // ----------------------------------------------
+    // VIDEO TIME UPDATE
+    // ----------------------------------------------
 
-      let position = eventPosition;
+    const handleTimeUpdate = (data?: unknown) => {
+      if (cancelled) return;
+
+      let position = parsePlayerTime(data);
 
       if (position === null) {
         try {
@@ -274,24 +317,42 @@ export default function BunnyPlayer({
         }
       }
 
-      if (position === null || !Number.isFinite(position)) return;
+      if (
+        position === null ||
+        !Number.isFinite(position)
+      ) {
+        return;
+      }
 
-      latestPositionRef.current = Math.max(0, Math.floor(position));
+      latestPositionRef.current = Math.max(
+        0,
+        Math.floor(position)
+      );
 
-      // Save approximately every 10 seconds of playback.
+      // Save approximately every 10 seconds.
       if (
         Date.now() - lastSaveTimeRef.current >= 10000 &&
-        latestPositionRef.current !== lastSavedPositionRef.current
+        latestPositionRef.current !==
+          lastSavedPositionRef.current
       ) {
         void saveProgress(latestPositionRef.current);
       }
     };
 
+    // ----------------------------------------------
+    // VIDEO PAUSE
+    // ----------------------------------------------
+
     const handlePause = () => {
+      if (cancelled) return;
+
       try {
         const position = player?.getCurrentTime();
 
-        if (typeof position === "number" && Number.isFinite(position)) {
+        if (
+          typeof position === "number" &&
+          Number.isFinite(position)
+        ) {
           void saveProgress(position);
         } else {
           void saveProgress(latestPositionRef.current);
@@ -301,19 +362,39 @@ export default function BunnyPlayer({
       }
     };
 
+    // ----------------------------------------------
+    // VIDEO COMPLETED
+    // ----------------------------------------------
+
     const handleEnded = () => {
-      void saveProgress(latestPositionRef.current, true);
+      if (cancelled) return;
+
+      void saveProgress(
+        latestPositionRef.current,
+        true
+      );
     };
+
+    // ----------------------------------------------
+    // INITIALIZE PLAYER
+    // ----------------------------------------------
 
     async function initializePlayer() {
       try {
         await loadPlayerJs();
 
-        if (cancelled || !iframeRef.current || !window.playerjs?.Player) {
+        if (
+          cancelled ||
+          !iframeRef.current ||
+          !window.playerjs?.Player
+        ) {
           return;
         }
 
-        player = new window.playerjs.Player(iframeRef.current);
+        player = new window.playerjs.Player(
+          iframeRef.current
+        );
+
         playerRef.current = player;
 
         player.on("ready", () => {
@@ -328,7 +409,10 @@ export default function BunnyPlayer({
             try {
               player?.setCurrentTime(resumePosition);
             } catch (err) {
-              console.error("Unable to restore video position:", err);
+              console.error(
+                "Unable to restore video position:",
+                err
+              );
             }
           }
         });
@@ -338,41 +422,65 @@ export default function BunnyPlayer({
         player.on("ended", handleEnded);
       } catch (err) {
         if (!cancelled) {
-          console.error("Bunny player initialization failed:", err);
+          console.error(
+            "Bunny player initialization failed:",
+            err
+          );
         }
       }
     }
 
     void initializePlayer();
 
+    // ----------------------------------------------
+    // SAFE CLEANUP
+    // ----------------------------------------------
+
     return () => {
       cancelled = true;
 
-      if (player) {
-        player.off?.("timeupdate", handleTimeUpdate);
-        player.off?.("pause", handlePause);
-        player.off?.("ended", handleEnded);
-      }
+      // IMPORTANT:
+      // Do not call player.off() here.
+      //
+      // Bunny Player.js can lose its iframe reference
+      // during React unmounting. Calling off() after
+      // that can throw:
+      // Cannot read properties of null (reading 'postMessage')
+      //
+      // The iframe is removed by React, and the event
+      // handlers above ignore callbacks after cleanup.
 
       if (playerRef.current === player) {
         playerRef.current = null;
       }
 
-      // Best-effort final save. Periodic saves are the primary protection
-      // against progress loss when a tab or browser closes unexpectedly.
+      // Best-effort final progress save.
       try {
         const position = player?.getCurrentTime();
 
-        if (typeof position === "number" && Number.isFinite(position)) {
+        if (
+          typeof position === "number" &&
+          Number.isFinite(position)
+        ) {
           void saveProgress(position);
         } else {
-          void saveProgress(latestPositionRef.current);
+          void saveProgress(
+            latestPositionRef.current
+          );
         }
       } catch {
-        void saveProgress(latestPositionRef.current);
+        void saveProgress(
+          latestPositionRef.current
+        );
       }
+
+      player = null;
     };
   }, [playbackUrl, saveProgress]);
+
+  // ------------------------------------------------
+  // LOADING STATE
+  // ------------------------------------------------
 
   if (loading) {
     return (
@@ -381,6 +489,10 @@ export default function BunnyPlayer({
       </div>
     );
   }
+
+  // ------------------------------------------------
+  // ERROR STATE
+  // ------------------------------------------------
 
   if (error) {
     return (
@@ -399,6 +511,10 @@ export default function BunnyPlayer({
     );
   }
 
+  // ------------------------------------------------
+  // UNAVAILABLE STATE
+  // ------------------------------------------------
+
   if (!playbackUrl) {
     return (
       <div className="flex aspect-video w-full items-center justify-center rounded-xl bg-surface-secondary text-sm text-ink-muted">
@@ -406,6 +522,10 @@ export default function BunnyPlayer({
       </div>
     );
   }
+
+  // ------------------------------------------------
+  // VIDEO PLAYER
+  // ------------------------------------------------
 
   return (
     <div className="w-full overflow-hidden rounded-xl bg-black shadow-sm">
