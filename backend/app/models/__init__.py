@@ -5,7 +5,7 @@ from decimal import Decimal
 from sqlalchemy import (JSON, Boolean, DateTime, Enum, ForeignKey, Index, Integer, Numeric,
                         String, Text, UniqueConstraint, Uuid)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.core.db import Base, IdMixin, TimeMixin
+from app.core.db import Base, IdMixin, TimeMixin, utcnow
 
 
 class Role(str, enum.Enum):
@@ -258,3 +258,150 @@ class AuditLog(Base, IdMixin):
     entity: Mapped[str] = mapped_column(String(60))
     entity_id: Mapped[str | None] = mapped_column(String(80))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+
+class Conversation(Base, IdMixin, TimeMixin):
+    __tablename__ = "conversations"
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    subject: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="open",
+        nullable=False,
+        index=True,
+    )
+
+    last_message_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+        index=True,
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_conversations_student_activity",
+            "student_id",
+            "last_message_at",
+        ),
+    )
+
+
+class Message(Base, IdMixin, TimeMixin):
+    __tablename__ = "messages"
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    sender_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    body: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_messages_conversation_created",
+            "conversation_id",
+            "created_at",
+        ),
+    )
+
+
+class MessageRead(Base):
+    __tablename__ = "message_reads"
+
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("messages.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("profiles.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    read_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_message_reads_user",
+            "user_id",
+            "read_at",
+        ),
+    )
+
+
+class Notification(Base, IdMixin, TimeMixin):
+    __tablename__ = "notifications"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+
+    notification_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+    )
+
+    title: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+    )
+
+    body: Mapped[str] = mapped_column(
+        String(500),
+        nullable=False,
+    )
+
+    read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_notifications_user_unread",
+            "user_id",
+            "read_at",
+            "created_at",
+        ),
+    )

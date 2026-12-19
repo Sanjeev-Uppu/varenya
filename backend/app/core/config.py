@@ -33,6 +33,16 @@ class Settings(BaseSettings):
     bunny_stream_token_auth_key: str = ""
     bunny_stream_token_expiry_seconds: int = 300
 
+        # Contact form email
+    contact_mail_id: str = ""
+
+    # SMTP configuration
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+
     @property
     def cors_list(self) -> list[str]:
         return [

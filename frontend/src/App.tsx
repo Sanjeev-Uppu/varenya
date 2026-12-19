@@ -37,6 +37,8 @@ const Testimonials = lazy(() => import("./pages/Testimonials"));
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const LessonPlayer = lazy(() => import("./pages/LessonPlayer"));
+const Messages = lazy(() => import("./pages/Messages"));
+const Notifications = lazy(() => import("./pages/Notifications"));
 
 // --------------------------------------------------
 // AUTHENTICATION PAGES
@@ -57,6 +59,7 @@ const AdminLayout = lazy(() => import("./components/AdminLayout"));
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const AdminCourses = lazy(() => import("./pages/AdminCourses"));
 const AdminStudents = lazy(() => import("./pages/AdminStudents"));
+const AdminMessages = lazy(() => import("./pages/AdminMessages"));
 
 // --------------------------------------------------
 // AUTHENTICATION PROTECTION
@@ -228,6 +231,26 @@ export default function App() {
                   }
                 />
 
+                {/* Student Messages */}
+                <Route
+                  path="messages"
+                  element={
+                    <Protected>
+                      <Messages />
+                    </Protected>
+                  }
+                />
+
+                {/* Student Notifications */}
+                <Route
+                  path="notifications"
+                  element={
+                    <Protected>
+                      <Notifications />
+                    </Protected>
+                  }
+                />
+
                 {/* Protected Learning Page */}
                 <Route
                   path="learn/:courseSlug/lessons/:lessonId"
@@ -279,6 +302,18 @@ export default function App() {
                     <Route
                       path="students"
                       element={<AdminStudents />}
+                    />
+
+                    {/* Admin Messages */}
+                    <Route
+                      path="messages"
+                      element={<AdminMessages />}
+                    />
+
+                    {/* Admin Notifications */}
+                    <Route
+                      path="notifications"
+                      element={<Notifications />}
                     />
                   </Route>
                 </Route>

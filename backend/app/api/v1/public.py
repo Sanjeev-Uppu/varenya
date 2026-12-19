@@ -4,7 +4,8 @@ import uuid
 import time
 from collections import defaultdict
 from decimal import Decimal
-
+from fastapi import BackgroundTasks
+from app.services.email import send_contact_email
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -425,6 +426,7 @@ async def content(
 async def contact(
     body: ContactIn,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
     ip = request.client.host if request.client else "unknown"
@@ -445,9 +447,9 @@ async def contact(
     _hits[ip].append(now)
 
     if body.website:
-        # Honeypot tripped: pretend success, store nothing.
         return {"status": "received"}
 
+    # Save the contact submission in the database.
     db.add(
         ContactSubmission(
             name=body.name,
@@ -456,6 +458,15 @@ async def contact(
             message=body.message,
             ip=ip,
         )
+    )
+
+    # Send the email in the background.
+    background_tasks.add_task(
+        send_contact_email,
+        body.name,
+        body.email,
+        body.subject,
+        body.message,
     )
 
     return {"status": "received"}

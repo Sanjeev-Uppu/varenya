@@ -1,7 +1,10 @@
 
 import uuid
 from decimal import Decimal
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, Literal
+
+from datetime import datetime
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -104,6 +107,7 @@ class CourseDetail(CourseCard):
     target_audience: list[str]
     modules: list[ModuleOut]
 
+
 class AdminLessonOut(LessonOut):
     video_id: str | None = None
 
@@ -114,7 +118,8 @@ class AdminModuleOut(ModuleOut):
 
 class AdminCourseDetail(CourseDetail):
     modules: list[AdminModuleOut]
-    
+
+
 class CourseIn(BaseModel):
     slug: str = Field(
         min_length=1,
@@ -296,3 +301,49 @@ class ProfileUpdate(BaseModel):
 class ProgressIn(BaseModel):
     position_seconds: int = Field(0, ge=0)
     completed: bool | None = None
+
+
+# =========================================================
+# Messaging and Notifications
+# =========================================================
+
+class ConversationCreate(BaseModel):
+    subject: str = Field(min_length=3, max_length=200)
+    message: str = Field(min_length=1, max_length=5000)
+
+
+class MessageCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=5000)
+
+
+class ConversationStatusUpdate(BaseModel):
+    status: Literal["open", "resolved"]
+
+
+class ConversationOut(ORM):
+    id: uuid.UUID
+    student_id: uuid.UUID
+    subject: str
+    status: str
+    last_message_at: datetime
+    created_at: datetime
+    student_name: str | None = None
+    student_email: str | None = None
+
+
+class MessageOut(ORM):
+    id: UUID
+    conversation_id: UUID
+    sender_id: UUID
+    body: str
+    created_at: datetime
+
+
+class NotificationOut(ORM):
+    id: UUID
+    conversation_id: UUID | None
+    notification_type: str
+    title: str
+    body: str
+    read_at: datetime | None
+    created_at: datetime

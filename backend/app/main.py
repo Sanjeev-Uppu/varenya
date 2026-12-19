@@ -4,7 +4,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from app.api.v1 import admin, me, public
+from app.api.v1 import admin, me, public, messages
 from app.core.config import get_settings
 from app.core.db import engine
 
@@ -34,7 +34,7 @@ async def unhandled(request: Request, exc: Exception):
     return JSONResponse({"detail": "Something went wrong on our side."}, status_code=500)
 
 
-for r in (public.router, me.router, admin.router):
+for r in (public.router, me.router, admin.router, messages.router):
     app.include_router(r, prefix="/api/v1")
 
 
