@@ -26,6 +26,8 @@ from app.models import (
     Payment,
     PaymentStatus,
     Profile,
+    Role,
+    UserRole,
     StorageAsset,
     LessonResource,
     Testimonial,
@@ -1150,6 +1152,8 @@ async def upsert_section(
 
 # ---------- students ----------
 
+# ---------- students ----------
+
 @router.get("/students")
 async def students(
     q: str | None = None,
@@ -1158,15 +1162,21 @@ async def students(
     _: Profile = Admin,
     db: AsyncSession = Depends(get_db),
 ):
+    # Return only student accounts, excluding admin accounts.
     base = (
         select(Profile)
-        .where(Profile.deleted_at.is_(None))
+        .where(
+            Profile.deleted_at.is_(None),
+            Profile.roles.any(UserRole.role == Role.student),
+        )
     )
 
     if q:
+        search = q.strip()
+
         base = base.where(
-            Profile.email.ilike(f"%{q}%")
-            | Profile.full_name.ilike(f"%{q}%")
+            Profile.email.ilike(f"%{search}%")
+            | Profile.full_name.ilike(f"%{search}%")
         )
 
     total = await db.scalar(
@@ -1174,9 +1184,7 @@ async def students(
     )
 
     result = await db.execute(
-        base.options(
-            selectinload(Profile.roles)
-        )
+        base.options(selectinload(Profile.roles))
         .order_by(Profile.created_at.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
@@ -1187,13 +1195,12 @@ async def students(
     return {
         "items": [
             {
-                "id": profile.id,
+                "id": str(profile.id),
                 "email": profile.email,
                 "full_name": profile.full_name,
                 "is_active": profile.is_active,
                 "roles": [
-                    role.role.value
-                    for role in profile.roles
+                    role.role.value for role in profile.roles
                 ],
                 "created_at": profile.created_at,
             }
@@ -1203,7 +1210,6 @@ async def students(
         "page": page,
         "page_size": page_size,
     }
-
 
 @router.post(
     "/students/{user_id}/suspend",

@@ -1,6 +1,6 @@
 
-import { useState } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { z } from "zod";
@@ -15,9 +15,40 @@ import {
   supabase,
 } from "../lib/supabase";
 
+import { api } from "../lib/api";
 import { useAuth } from "../features/auth/AuthContext";
-import { ErrorNote } from "../components/ui";
+import { ErrorNote, Spinner } from "../components/ui";
 
+// --------------------------------------------------
+// USER PROFILE
+// --------------------------------------------------
+
+interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string | null;
+  roles: string[];
+}
+
+// --------------------------------------------------
+// ROLE-BASED REDIRECTION
+// --------------------------------------------------
+
+async function getDashboardPath(): Promise<string> {
+  const response = await api.get<UserProfile>("/me");
+
+  const roles = response.data?.roles ?? [];
+
+  if (roles.includes("admin") || roles.includes("super_admin")) {
+    return "/admin";
+  }
+
+  return "/dashboard";
+}
+
+// --------------------------------------------------
+// AUTHENTICATION SHELL
+// --------------------------------------------------
 
 function Shell({
   title,
@@ -41,6 +72,9 @@ function Shell({
   );
 }
 
+// --------------------------------------------------
+// FORM FIELD
+// --------------------------------------------------
 
 const Field = ({
   id,
@@ -73,14 +107,16 @@ const Field = ({
   </div>
 );
 
-
-// ---------- Login ----------
+// --------------------------------------------------
+// LOGIN
+// --------------------------------------------------
 
 export function Login() {
   const nav = useNavigate();
   const { session } = useAuth();
 
   const [err, setErr] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState(false);
 
   const {
     register,
@@ -93,9 +129,84 @@ export function Login() {
     resolver: zodResolver(loginSchema),
   });
 
-  // Existing authenticated users go through role-based routing.
+  // Redirect users who are already authenticated.
+  useEffect(() => {
+    if (!session) {
+      return;
+    }
+
+    let active = true;
+
+    async function redirectExistingUser() {
+      setCheckingSession(true);
+      setErr(null);
+
+      try {
+        const destination = await getDashboardPath();
+
+        if (active) {
+          nav(destination, { replace: true });
+        }
+      } catch (error) {
+        console.error(
+          "Unable to determine authenticated user role:",
+          error
+        );
+
+        if (active) {
+          setErr(
+            "Unable to load your account permissions. Please try again."
+          );
+          setCheckingSession(false);
+        }
+      }
+    }
+
+    void redirectExistingUser();
+
+    return () => {
+      active = false;
+    };
+  }, [session, nav]);
+
+  if (session && checkingSession) {
+    return <Spinner />;
+  }
+
   if (session) {
-    return <Navigate to="/dashboard" replace />;
+    return (
+      <Shell title="Account verification">
+        <ErrorNote
+          message={
+            err ||
+            "Your account is already logged in."
+          }
+        />
+
+        <button
+          type="button"
+          className="btn-primary mt-5 w-full"
+          onClick={async () => {
+            setErr(null);
+            setCheckingSession(true);
+
+            try {
+              const destination = await getDashboardPath();
+              nav(destination, { replace: true });
+            } catch (error) {
+              console.error(error);
+              setErr(
+                "Unable to verify your account. Please try again."
+              );
+            } finally {
+              setCheckingSession(false);
+            }
+          }}
+        >
+          Try Again
+        </button>
+      </Shell>
+    );
   }
 
   return (
@@ -106,40 +217,41 @@ export function Login() {
         onSubmit={handleSubmit(async (v) => {
           setErr(null);
 
-const { data, error } = await supabase.auth.signInWithPassword({
-  email: v.email,
-  password: v.password,
-});
+          try {
+            const { data, error } =
+              await supabase.auth.signInWithPassword({
+                email: v.email,
+                password: v.password,
+              });
 
-console.log("LOGIN AUTH TEST:", {
-  hasUser: !!data.user,
-  hasSession: !!data.session,
-  hasAccessToken: !!data.session?.access_token,
-  error: error?.message ?? null,
-});
+            if (error) {
+              setErr(
+                error.message.includes("not confirmed")
+                  ? "Verify your email first. Check your inbox for the link."
+                  : "Email or password is incorrect."
+              );
 
-const { data: sessionData, error: sessionError } =
-  await supabase.auth.getSession();
+              return;
+            }
 
-console.log("SESSION STORAGE TEST:", {
-  hasSession: !!sessionData.session,
-  hasAccessToken: !!sessionData.session?.access_token,
-  error: sessionError?.message ?? null,
-});
+            if (!data.session) {
+              setErr(
+                "Unable to establish your login session. Please try again."
+              );
+              return;
+            }
 
-          if (error) {
+            // Fetch the authenticated user's role from the backend.
+            const destination = await getDashboardPath();
+
+            nav(destination, { replace: true });
+          } catch (error) {
+            console.error("Login failed:", error);
+
             setErr(
-              error.message.includes("not confirmed")
-                ? "Verify your email first. Check your inbox for the link."
-                : "Email or password is incorrect."
+              "Login succeeded, but we couldn't load your account permissions. Please try again."
             );
-
-            return;
           }
-
-          // App.tsx checks /me and redirects admins to /admin.
-          // Students remain on /dashboard.
-          nav("/dashboard", { replace: true });
         })}
       >
         <Field
@@ -160,6 +272,7 @@ console.log("SESSION STORAGE TEST:", {
         {err && <ErrorNote message={err} />}
 
         <button
+          type="submit"
           className="btn-primary w-full"
           disabled={isSubmitting}
         >
@@ -186,8 +299,9 @@ console.log("SESSION STORAGE TEST:", {
   );
 }
 
-
-// ---------- Registration ----------
+// --------------------------------------------------
+// REGISTRATION
+// --------------------------------------------------
 
 export function Register() {
   const [err, setErr] = useState<string | null>(null);
@@ -200,7 +314,7 @@ export function Register() {
       errors,
       isSubmitting,
     },
-  } = useForm({
+  } = useForm<z.infer<typeof registerSchema>>({
     resolver: zodResolver(registerSchema),
   });
 
@@ -265,6 +379,7 @@ export function Register() {
         {err && <ErrorNote message={err} />}
 
         <button
+          type="submit"
           className="btn-primary w-full"
           disabled={isSubmitting}
         >
@@ -285,11 +400,13 @@ export function Register() {
   );
 }
 
-
-// ---------- Forgot Password ----------
+// --------------------------------------------------
+// FORGOT PASSWORD
+// --------------------------------------------------
 
 export function ForgotPassword() {
   const [done, setDone] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
   const {
     register,
@@ -320,12 +437,20 @@ export function ForgotPassword() {
         className="space-y-4"
         noValidate
         onSubmit={handleSubmit(async (v) => {
-          await supabase.auth.resetPasswordForEmail(
-            v.email,
-            {
-              redirectTo: `${window.location.origin}/reset-password`,
-            }
-          );
+          setErr(null);
+
+          const { error } =
+            await supabase.auth.resetPasswordForEmail(
+              v.email,
+              {
+                redirectTo: `${window.location.origin}/reset-password`,
+              }
+            );
+
+          if (error) {
+            setErr(error.message);
+            return;
+          }
 
           setDone(true);
         })}
@@ -337,7 +462,10 @@ export function ForgotPassword() {
           reg={register("email")}
         />
 
+        {err && <ErrorNote message={err} />}
+
         <button
+          type="submit"
           className="btn-primary w-full"
           disabled={isSubmitting}
         >
@@ -348,8 +476,9 @@ export function ForgotPassword() {
   );
 }
 
-
-// ---------- Reset Password ----------
+// --------------------------------------------------
+// RESET PASSWORD
+// --------------------------------------------------
 
 export function ResetPassword() {
   const nav = useNavigate();
@@ -377,15 +506,30 @@ export function ResetPassword() {
         onSubmit={handleSubmit(async (v) => {
           setErr(null);
 
-          const { error } = await supabase.auth.updateUser({
-            password: v.password,
-          });
+          try {
+            const { error } =
+              await supabase.auth.updateUser({
+                password: v.password,
+              });
 
-          if (error) {
-            setErr(error.message);
-          } else {
-            // Role-based routing sends the user to the correct dashboard.
-            nav("/dashboard", { replace: true });
+            if (error) {
+              setErr(error.message);
+              return;
+            }
+
+            // Redirect according to the user's actual role.
+            const destination = await getDashboardPath();
+
+            nav(destination, { replace: true });
+          } catch (error) {
+            console.error(
+              "Password reset redirect failed:",
+              error
+            );
+
+            setErr(
+              "Password was updated, but your account permissions could not be loaded."
+            );
           }
         })}
       >
@@ -400,6 +544,7 @@ export function ResetPassword() {
         {err && <ErrorNote message={err} />}
 
         <button
+          type="submit"
           className="btn-primary w-full"
           disabled={isSubmitting}
         >

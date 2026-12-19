@@ -20,7 +20,10 @@ interface Profile {
   roles: string[];
 }
 
-// Public pages
+// --------------------------------------------------
+// PUBLIC PAGES
+// --------------------------------------------------
+
 const Home = lazy(() => import("./pages/Home"));
 const About = lazy(() => import("./pages/About"));
 const Courses = lazy(() => import("./pages/Courses"));
@@ -28,23 +31,37 @@ const CourseDetail = lazy(() => import("./pages/CourseDetail"));
 const Contact = lazy(() => import("./pages/Contact"));
 const Testimonials = lazy(() => import("./pages/Testimonials"));
 
-// Student pages
+// --------------------------------------------------
+// STUDENT PAGES
+// --------------------------------------------------
+
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const LessonPlayer = lazy(() => import("./pages/LessonPlayer"));
 
-// Authentication pages
+// --------------------------------------------------
+// AUTHENTICATION PAGES
+// --------------------------------------------------
+
 const Auth = import("./pages/Auth");
+
 const Login = lazy(() => Auth.then((m) => ({ default: m.Login })));
 const Register = lazy(() => Auth.then((m) => ({ default: m.Register })));
 const Forgot = lazy(() => Auth.then((m) => ({ default: m.ForgotPassword })));
 const Reset = lazy(() => Auth.then((m) => ({ default: m.ResetPassword })));
 
-// Admin pages
+// --------------------------------------------------
+// ADMIN PAGES
+// --------------------------------------------------
+
 const AdminLayout = lazy(() => import("./components/AdminLayout"));
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const AdminCourses = lazy(() => import("./pages/AdminCourses"));
+const AdminStudents = lazy(() => import("./pages/AdminStudents"));
 
-// Protects routes from unauthenticated users.
+// --------------------------------------------------
+// AUTHENTICATION PROTECTION
+// --------------------------------------------------
+
 export function Protected({
   children,
 }: {
@@ -59,7 +76,10 @@ export function Protected({
   return session ? children : <Navigate to="/login" replace />;
 }
 
-// Checks whether the authenticated user is an admin.
+// --------------------------------------------------
+// ADMIN ROLE CHECK
+// --------------------------------------------------
+
 function AdminRoleCheck() {
   const {
     data: profile,
@@ -101,8 +121,10 @@ function AdminRoleCheck() {
   return <Outlet />;
 }
 
-// Checks whether the authenticated user is a student.
-// Admin users are redirected to the Admin Dashboard.
+// --------------------------------------------------
+// STUDENT DASHBOARD ACCESS
+// --------------------------------------------------
+
 function DashboardRoleCheck() {
   const {
     data: profile,
@@ -128,16 +150,14 @@ function DashboardRoleCheck() {
     );
   }
 
-  const isAdmin = profile.roles?.includes("admin");
-
-  if (isAdmin) {
-    return <Navigate to="/admin" replace />;
-  }
-
+  // Both students and admins can access My Learning.
   return <Dashboard />;
 }
 
-// Protects all admin routes from unauthenticated users.
+// --------------------------------------------------
+// ADMIN AUTHENTICATION
+// --------------------------------------------------
+
 function ProtectedAdmin() {
   const { session, loading } = useAuth();
 
@@ -152,6 +172,10 @@ function ProtectedAdmin() {
   return <Outlet />;
 }
 
+// --------------------------------------------------
+// APPLICATION ROUTES
+// --------------------------------------------------
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -159,7 +183,7 @@ export default function App() {
         <BrowserRouter>
           <Suspense fallback={<Spinner />}>
             <Routes>
-              {/* Public website routes */}
+              {/* Public Website */}
               <Route element={<Layout />}>
                 <Route index element={<Home />} />
 
@@ -204,15 +228,15 @@ export default function App() {
                   }
                 />
 
-                {/* Protected Lesson Learning Page */}
-<Route
-  path="learn/:courseSlug/lessons/:lessonId"
-  element={
-    <Protected>
-      <LessonPlayer />
-    </Protected>
-  }
-/>
+                {/* Protected Learning Page */}
+                <Route
+                  path="learn/:courseSlug/lessons/:lessonId"
+                  element={
+                    <Protected>
+                      <LessonPlayer />
+                    </Protected>
+                  }
+                />
 
                 {/* 404 */}
                 <Route
@@ -249,6 +273,12 @@ export default function App() {
                     <Route
                       path="courses"
                       element={<AdminCourses />}
+                    />
+
+                    {/* Admin Students */}
+                    <Route
+                      path="students"
+                      element={<AdminStudents />}
                     />
                   </Route>
                 </Route>
