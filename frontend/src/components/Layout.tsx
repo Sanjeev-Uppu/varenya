@@ -6,6 +6,8 @@ import {
   X,
   MessageSquare,
   Bell,
+  UserRound,
+  ChevronDown,
   type LucideIcon,
 } from "lucide-react";
 
@@ -21,6 +23,54 @@ const links = [
   ["/testimonials", "Testimonials"],
   ["/contact", "Contact us"],
 ];
+
+interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string | null;
+  avatar_url: string | null;
+  phone: string | null;
+  roles: string[];
+}
+
+// --------------------------------------------------
+// PROFILE AVATAR
+// --------------------------------------------------
+
+function ProfileAvatar({
+  name,
+  avatar,
+}: {
+  name: string;
+  avatar?: string | null;
+}) {
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0].toUpperCase())
+      .join("") || "U";
+
+  return (
+    <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-primary/10 text-sm font-semibold text-primary">
+      {avatar ? (
+        <img
+          src={avatar}
+          alt={`${name}'s profile`}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        initials
+      )}
+    </span>
+  );
+}
+
+// --------------------------------------------------
+// HEADER ICON LINK
+// --------------------------------------------------
 
 function HeaderIconLink({
   to,
@@ -56,6 +106,168 @@ function HeaderIconLink({
     </NavLink>
   );
 }
+
+// --------------------------------------------------
+// GUEST PROFILE MENU
+// --------------------------------------------------
+
+function GuestProfileMenu() {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setMenuOpen((previous) => !previous)}
+        aria-expanded={menuOpen}
+        aria-haspopup="menu"
+        className="flex items-center gap-2 rounded-xl border border-line px-3 py-2 text-sm text-ink-muted hover:bg-surface-muted"
+      >
+        <ProfileAvatar name="Guest" />
+        <span>Guest</span>
+        <ChevronDown size={16} />
+      </button>
+
+      {menuOpen && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-50 mt-2 w-48 rounded-xl border border-line bg-bg p-2 shadow-lg"
+        >
+          <Link
+            to="/login"
+            role="menuitem"
+            onClick={() => setMenuOpen(false)}
+            className="block rounded-lg px-3 py-2.5 text-sm hover:bg-surface-muted"
+          >
+            Log in
+          </Link>
+
+          <Link
+            to="/register"
+            role="menuitem"
+            onClick={() => setMenuOpen(false)}
+            className="block rounded-lg px-3 py-2.5 text-sm text-primary hover:bg-surface-muted"
+          >
+            Create account
+          </Link>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// --------------------------------------------------
+// AUTHENTICATED PROFILE MENU
+// --------------------------------------------------
+
+function AuthenticatedProfileMenu({
+  signOut,
+}: {
+  signOut: () => Promise<void>;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+
+  const { data: profile } = useFetch<UserProfile>("/me");
+
+  const displayName =
+    profile?.full_name?.trim() || "My Account";
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setMenuOpen((previous) => !previous)}
+        aria-expanded={menuOpen}
+        aria-haspopup="menu"
+        className="flex max-w-[210px] items-center gap-2 rounded-xl border border-line px-2.5 py-2 hover:bg-surface-muted"
+      >
+        <ProfileAvatar
+          name={displayName}
+          avatar={profile?.avatar_url}
+        />
+
+        <span className="max-w-[115px] truncate text-sm font-medium text-ink">
+          {displayName}
+        </span>
+
+        <ChevronDown
+          size={16}
+          className="shrink-0 text-ink-muted"
+        />
+      </button>
+
+      {menuOpen && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-line bg-bg p-2 shadow-lg"
+        >
+          <div className="border-b border-line px-3 py-3">
+            <p className="truncate text-sm font-semibold text-ink">
+              {displayName}
+            </p>
+
+            <p className="mt-1 truncate text-xs text-ink-muted">
+              {profile?.email ?? ""}
+            </p>
+          </div>
+
+          <Link
+            to="/profile"
+            role="menuitem"
+            onClick={() => setMenuOpen(false)}
+            className="block rounded-lg px-3 py-2.5 text-sm hover:bg-surface-muted"
+          >
+            My Profile
+          </Link>
+
+          <Link
+            to="/dashboard"
+            role="menuitem"
+            onClick={() => setMenuOpen(false)}
+            className="block rounded-lg px-3 py-2.5 text-sm hover:bg-surface-muted"
+          >
+            My Learning
+          </Link>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={async () => {
+              setSignOutError("");
+
+              try {
+                await signOut();
+                setMenuOpen(false);
+              } catch (error) {
+                console.error("Logout failed:", error);
+                setSignOutError(
+                  "Unable to log out. Please try again."
+                );
+              }
+            }}
+            className="block w-full rounded-lg px-3 py-2.5 text-left text-sm text-red-600 hover:bg-red-50"
+          >
+            Log out
+          </button>
+
+          {signOutError && (
+            <p
+              className="px-3 py-2 text-xs text-red-600"
+              role="alert"
+            >
+              {signOutError}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// --------------------------------------------------
+// LAYOUT
+// --------------------------------------------------
 
 export function Layout() {
   const [open, setOpen] = useState(false);
@@ -134,13 +346,7 @@ export function Layout() {
                   count={counts.unread_notifications}
                 />
 
-                <button
-                  type="button"
-                  onClick={() => void signOut()}
-                  className="text-sm text-ink-muted hover:text-ink"
-                >
-                  Log out
-                </button>
+                <AuthenticatedProfileMenu signOut={signOut} />
               </>
             ) : (
               <>
@@ -157,6 +363,8 @@ export function Layout() {
                 >
                   Get started
                 </Link>
+
+                <GuestProfileMenu />
               </>
             )}
           </div>
@@ -201,6 +409,14 @@ export function Layout() {
                     My learning
                   </Link>
 
+                  <Link
+                    to="/profile"
+                    className="flex items-center gap-2 text-sm text-ink-muted hover:text-primary"
+                  >
+                    <UserRound size={18} />
+                    My Profile
+                  </Link>
+
                   <div className="flex items-center gap-4">
                     <HeaderIconLink
                       to="/messages"
@@ -219,7 +435,11 @@ export function Layout() {
 
                   <button
                     type="button"
-                    onClick={() => void signOut()}
+                    onClick={() => {
+                      void signOut().catch((error) => {
+                        console.error("Logout failed:", error);
+                      });
+                    }}
                     className="text-left text-sm text-ink-muted hover:text-ink"
                   >
                     Log out
@@ -227,6 +447,13 @@ export function Layout() {
                 </>
               ) : (
                 <>
+                  <div className="flex items-center gap-2">
+                    <ProfileAvatar name="Guest" />
+                    <span className="text-sm font-medium">
+                      Guest
+                    </span>
+                  </div>
+
                   <Link
                     to="/login"
                     className="btn-outline"
@@ -256,7 +483,6 @@ export function Layout() {
       <footer className="border-t border-line bg-[#eee7df]">
         <div className="container-page py-12 md:py-14">
           <div className="grid gap-10 md:grid-cols-2 lg:grid-cols-[1.5fr_0.8fr_1fr]">
-
             {/* BRAND */}
             <div className="max-w-md">
               <Link

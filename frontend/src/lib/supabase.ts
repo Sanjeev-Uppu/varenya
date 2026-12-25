@@ -1,7 +1,17 @@
+
 import { createClient } from "@supabase/supabase-js";
 
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+const url = import.meta.env.VITE_SUPABASE_URL;
+const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+
 export const authConfigured = Boolean(url && key);
-// Public anon key only. The service-role key must never reach the browser.
-export const supabase = createClient(url || "http://localhost", key || "missing-anon-key");
+
+if (!authConfigured) {
+  throw new Error(
+    "Supabase configuration is missing. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your frontend .env file."
+  );
+}
+
+// Public anon/publishable key only.
+// Never expose the service-role key in frontend code.
+export const supabase = createClient(url!, key!);

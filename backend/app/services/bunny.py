@@ -1,5 +1,6 @@
 
 import hashlib
+import logging
 import time
 from urllib.parse import urlencode
 
@@ -8,6 +9,8 @@ from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import get_settings
 
+
+logger = logging.getLogger(__name__)
 
 BUNNY_API_BASE = "https://video.bunnycdn.com"
 
@@ -75,12 +78,60 @@ def _bunny_config():
     api_key = settings.bunny_stream_api_key.strip()
 
     if not library_id or not api_key:
+        logger.error(
+            "Bunny Stream configuration is incomplete. "
+            "Library configured: %s, API key configured: %s",
+            bool(library_id),
+            bool(api_key),
+        )
+
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Bunny Stream upload is not configured",
         )
 
+    # Safe diagnostics: never log the API key itself.
+    logger.info(
+        "Bunny configuration loaded. Library ID: %s, "
+        "API key present: %s, API key length: %s",
+        library_id,
+        bool(api_key),
+        len(api_key),
+    )
+
     return library_id, api_key
+
+
+def _bunny_headers(api_key: str) -> dict:
+    return {
+        "AccessKey": api_key,
+        "Accept": "application/json",
+    }
+
+
+def _handle_bunny_http_error(
+    exc: httpx.HTTPStatusError,
+    operation: str,
+):
+    response = exc.response
+
+    # Log Bunny's actual response for debugging.
+    # Do not log request headers because they contain the API key.
+    logger.error(
+        "Bunny Stream %s failed. Status: %s, Response: %s",
+        operation,
+        response.status_code,
+        response.text[:1000],
+    )
+
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail=(
+            f"Bunny Stream {operation} failed "
+            f"(HTTP {response.status_code}). "
+            "Check backend logs for details."
+        ),
+    ) from exc
 
 
 async def create_bunny_video(title: str) -> str:
@@ -99,23 +150,26 @@ async def create_bunny_video(title: str) -> str:
             response = await client.post(
                 url,
                 headers={
-                    "AccessKey": api_key,
+                    **_bunny_headers(api_key),
                     "Content-Type": "application/json",
-                    "Accept": "application/json",
                 },
-                json={"title": title.strip()[:200]},
+                json={
+                    "title": title.strip()[:200],
+                },
             )
 
             response.raise_for_status()
+
             result = response.json()
 
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Bunny Stream could not create the video",
-        ) from exc
+        _handle_bunny_http_error(exc, "video creation")
 
     except (httpx.RequestError, ValueError) as exc:
+        logger.exception(
+            "Bunny Stream video creation communication failed."
+        )
+
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not communicate with Bunny Stream",
@@ -124,10 +178,20 @@ async def create_bunny_video(title: str) -> str:
     video_id = result.get("guid")
 
     if not video_id:
+        logger.error(
+            "Bunny Stream did not return a video GUID. Response: %s",
+            str(result)[:1000],
+        )
+
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Bunny Stream did not return a video ID",
         )
+
+    logger.info(
+        "Bunny Stream video created successfully. Video ID: %s",
+        video_id,
+    )
 
     return video_id
 
@@ -164,20 +228,27 @@ async def upload_bunny_video(
                 "PUT",
                 url,
                 headers={
-                    "AccessKey": api_key,
+                    **_bunny_headers(api_key),
                     "Content-Type": "application/octet-stream",
                 },
                 content=file_chunks(),
             ) as response:
+
                 response.raise_for_status()
 
+        logger.info(
+            "Bunny Stream video uploaded successfully. Video ID: %s",
+            video_id,
+        )
+
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Bunny Stream rejected the video upload",
-        ) from exc
+        _handle_bunny_http_error(exc, "video upload")
 
     except httpx.RequestError as exc:
+        logger.exception(
+            "Bunny Stream video upload communication failed."
+        )
+
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Video upload to Bunny Stream failed",
@@ -191,6 +262,7 @@ async def create_and_upload_bunny_video(
     title: str,
     file: UploadFile,
 ) -> str:
+
     video_id = await create_bunny_video(title)
 
     await upload_bunny_video(

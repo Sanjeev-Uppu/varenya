@@ -13,6 +13,10 @@ import { Layout } from "./components/Layout";
 import { ErrorBoundary, Spinner } from "./components/ui";
 import { useFetch } from "./lib/hooks";
 
+// --------------------------------------------------
+// TYPES
+// --------------------------------------------------
+
 interface Profile {
   id: string;
   email: string;
@@ -39,6 +43,12 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const LessonPlayer = lazy(() => import("./pages/LessonPlayer"));
 const Messages = lazy(() => import("./pages/Messages"));
 const Notifications = lazy(() => import("./pages/Notifications"));
+
+// --------------------------------------------------
+// PROFILE PAGE
+// --------------------------------------------------
+
+const ProfilePage = lazy(() => import("./pages/Profile"));
 
 // --------------------------------------------------
 // AUTHENTICATION PAGES
@@ -115,7 +125,9 @@ function AdminRoleCheck() {
     );
   }
 
-  const isAdmin = profile.roles?.includes("admin");
+  const isAdmin =
+    profile.roles?.includes("admin") ||
+    profile.roles?.includes("super_admin");
 
   if (!isAdmin) {
     return <Navigate to="/dashboard" replace />;
@@ -186,7 +198,8 @@ export default function App() {
         <BrowserRouter>
           <Suspense fallback={<Spinner />}>
             <Routes>
-              {/* Public Website */}
+
+              {/* PUBLIC WEBSITE */}
               <Route element={<Layout />}>
                 <Route index element={<Home />} />
 
@@ -206,7 +219,7 @@ export default function App() {
                   element={<Testimonials />}
                 />
 
-                {/* Authentication */}
+                {/* AUTHENTICATION */}
                 <Route path="login" element={<Login />} />
 
                 <Route path="register" element={<Register />} />
@@ -221,7 +234,7 @@ export default function App() {
                   element={<Reset />}
                 />
 
-                {/* Student Dashboard */}
+                {/* STUDENT DASHBOARD */}
                 <Route
                   path="dashboard"
                   element={
@@ -231,7 +244,17 @@ export default function App() {
                   }
                 />
 
-                {/* Student Messages */}
+                {/* PROFILE */}
+                <Route
+                  path="profile"
+                  element={
+                    <Protected>
+                      <ProfilePage />
+                    </Protected>
+                  }
+                />
+
+                {/* STUDENT MESSAGES */}
                 <Route
                   path="messages"
                   element={
@@ -241,7 +264,7 @@ export default function App() {
                   }
                 />
 
-                {/* Student Notifications */}
+                {/* STUDENT NOTIFICATIONS */}
                 <Route
                   path="notifications"
                   element={
@@ -251,7 +274,7 @@ export default function App() {
                   }
                 />
 
-                {/* Protected Learning Page */}
+                {/* PROTECTED LEARNING PAGE */}
                 <Route
                   path="learn/:courseSlug/lessons/:lessonId"
                   element={
@@ -281,7 +304,7 @@ export default function App() {
                 />
               </Route>
 
-              {/* Admin Dashboard */}
+              {/* ADMIN DASHBOARD */}
               <Route
                 path="/admin"
                 element={<ProtectedAdmin />}
@@ -298,19 +321,16 @@ export default function App() {
                       element={<AdminCourses />}
                     />
 
-                    {/* Admin Students */}
                     <Route
                       path="students"
                       element={<AdminStudents />}
                     />
 
-                    {/* Admin Messages */}
                     <Route
                       path="messages"
                       element={<AdminMessages />}
                     />
 
-                    {/* Admin Notifications */}
                     <Route
                       path="notifications"
                       element={<Notifications />}
@@ -318,6 +338,7 @@ export default function App() {
                   </Route>
                 </Route>
               </Route>
+
             </Routes>
           </Suspense>
         </BrowserRouter>

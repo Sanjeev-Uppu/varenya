@@ -1,24 +1,130 @@
 
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import {
+  Link,
+  useParams,
+  useLocation,
+} from "react-router-dom";
+
 import { ErrorNote, Price, Spinner } from "../components/ui";
 import { useFetch } from "../lib/hooks";
+
 import {
+  api,
+  errorMessage,
   formatDuration,
   type CourseDetail as CD,
 } from "../lib/api";
 
+import { supabase } from "../lib/supabase";
+import { useAuth } from "../features/auth/AuthContext";
+
 import course1Image from "../assets/course1-image.png";
 import course2Image from "../assets/course2-image.png";
+
+// --------------------------------------------------
+// COURSE IMAGES
+// --------------------------------------------------
 
 const courseImages: Record<string, string> = {
   "content-creation": course1Image,
   "digital-marketing": course2Image,
 };
 
+// --------------------------------------------------
+// TYPES
+// --------------------------------------------------
+
 interface LearningAccess {
   has_full_access: boolean;
 }
+
+interface RazorpayOrder {
+  key_id: string;
+  order_id: string;
+  amount: number;
+  currency: string;
+  course_name: string;
+}
+
+interface RazorpaySuccess {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayOptions {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  order_id: string;
+  handler: (response: RazorpaySuccess) => void | Promise<void>;
+  modal?: {
+    ondismiss?: () => void;
+  };
+  theme?: {
+    color: string;
+  };
+}
+
+interface RazorpayInstance {
+  open: () => void;
+}
+
+interface RazorpayConstructor {
+  new (options: RazorpayOptions): RazorpayInstance;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: RazorpayConstructor;
+  }
+}
+
+// --------------------------------------------------
+// LOAD RAZORPAY SCRIPT
+// --------------------------------------------------
+
+async function loadRazorpayScript(): Promise<boolean> {
+  if (window.Razorpay) return true;
+
+  return new Promise((resolve) => {
+    const scriptUrl =
+      "https://checkout.razorpay.com/v1/checkout.js";
+
+    const existingScript = document.querySelector(
+      `script[src="${scriptUrl}"]`
+    ) as HTMLScriptElement | null;
+
+    if (existingScript) {
+      existingScript.addEventListener("load", () => {
+        resolve(!!window.Razorpay);
+      }, { once: true });
+
+      existingScript.addEventListener("error", () => {
+        resolve(false);
+      }, { once: true });
+
+      if (window.Razorpay) resolve(true);
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src = scriptUrl;
+    script.async = true;
+
+    script.onload = () => resolve(!!window.Razorpay);
+    script.onerror = () => resolve(false);
+
+    document.body.appendChild(script);
+  });
+}
+
+// --------------------------------------------------
+// COURSE LIST
+// --------------------------------------------------
 
 function CourseList({
   title,
@@ -43,6 +149,10 @@ function CourseList({
     </section>
   );
 }
+
+// --------------------------------------------------
+// LOCK ICON
+// --------------------------------------------------
 
 function LockIcon({ locked }: { locked: boolean }) {
   return locked ? (
@@ -72,12 +182,32 @@ function LockIcon({ locked }: { locked: boolean }) {
   );
 }
 
+// --------------------------------------------------
+// COURSE DETAIL
+// --------------------------------------------------
+
 export default function CourseDetail() {
   const { slug } = useParams();
+
+ 
+  const location = useLocation();
+
+  const { loading: authLoading } = useAuth();
 
   const [expandedModules, setExpandedModules] = useState<Set<string>>(
     new Set()
   );
+
+  const [buying, setBuying] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
+  const [paymentMessage, setPaymentMessage] = useState("");
+  const [paymentUnlocked, setPaymentUnlocked] = useState(false);
+
+  const [showAuthPrompt, setShowAuthPrompt] = useState(false);
+
+  // --------------------------------------------------
+  // MODULE ACCORDION
+  // --------------------------------------------------
 
   const toggleModule = (moduleId: string) => {
     setExpandedModules((previous) => {
@@ -93,7 +223,10 @@ export default function CourseDetail() {
     });
   };
 
-  // Public course details
+  // --------------------------------------------------
+  // PUBLIC COURSE DETAILS
+  // --------------------------------------------------
+
   const {
     data: course,
     error,
@@ -102,7 +235,10 @@ export default function CourseDetail() {
     `/courses/${encodeURIComponent(slug ?? "")}`
   );
 
-  // Student's actual enrollment/access status
+  // --------------------------------------------------
+  // STUDENT COURSE ACCESS
+  // --------------------------------------------------
+
   const {
     data: learningAccess,
   } = useFetch<LearningAccess>(
@@ -110,7 +246,227 @@ export default function CourseDetail() {
   );
 
   const hasFullAccess =
+    paymentUnlocked ||
     learningAccess?.has_full_access === true;
+
+  // --------------------------------------------------
+  // RAZORPAY PAYMENT
+  // --------------------------------------------------
+
+  const handleBuyNow = async () => {
+    if (!course || buying) return;
+
+    setPaymentError("");
+    setPaymentMessage("");
+
+    if (authLoading) {
+      setPaymentError(
+        "Please wait while we verify your account."
+      );
+      return;
+    }
+
+    try {
+      // Check the latest Supabase session.
+      let { data, error: sessionError } =
+        await supabase.auth.getSession();
+
+      if (sessionError) {
+        throw new Error(
+          "Unable to verify your account. Please try again."
+        );
+      }
+
+      let currentSession = data.session;
+
+      // Guest purchase: show account prompt.
+      if (!currentSession) {
+        setShowAuthPrompt(true);
+        return;
+      }
+
+      setShowAuthPrompt(false);
+
+      // Refresh token if it is expired or nearly expired.
+      const expiresAt = currentSession.expires_at ?? 0;
+
+      const isExpiringSoon =
+        expiresAt <= Math.floor(Date.now() / 1000) + 60;
+
+      if (isExpiringSoon) {
+        const refreshed =
+          await supabase.auth.refreshSession();
+
+        if (
+          refreshed.error ||
+          !refreshed.data.session
+        ) {
+          await supabase.auth.signOut();
+
+          setPaymentError(
+            "Your session has expired. Please log in again."
+          );
+
+          setShowAuthPrompt(true);
+          return;
+        }
+
+        currentSession = refreshed.data.session;
+      }
+
+      const accessToken = currentSession.access_token;
+
+      if (!accessToken) {
+        throw new Error(
+          "Your login session is unavailable. Please log in again."
+        );
+      }
+
+      setBuying(true);
+
+      // Load Razorpay.
+      const scriptLoaded = await loadRazorpayScript();
+
+      if (!scriptLoaded || !window.Razorpay) {
+        throw new Error(
+          "Unable to load the payment gateway. Check your internet connection and try again."
+        );
+      }
+
+      // --------------------------------------------------
+      // CREATE PAYMENT ORDER
+      // --------------------------------------------------
+
+      const { data: order } = await api.post<RazorpayOrder>(
+        "/payments/create-order",
+        {
+          course_id: course.id,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
+      );
+
+      if (
+        !order?.order_id ||
+        !order?.key_id ||
+        !Number.isFinite(Number(order.amount)) ||
+        Number(order.amount) <= 0 ||
+        !order.currency
+      ) {
+        throw new Error(
+          "The payment order could not be created correctly. Please try again."
+        );
+      }
+
+      // --------------------------------------------------
+      // OPEN RAZORPAY CHECKOUT
+      // --------------------------------------------------
+
+      const razorpay = new window.Razorpay({
+        key: order.key_id,
+        amount: order.amount,
+        currency: order.currency,
+        name: "Varenya Creators",
+        description: order.course_name,
+        order_id: order.order_id,
+
+        theme: {
+          color: "#800020",
+        },
+
+        // --------------------------------------------------
+        // VERIFY PAYMENT
+        // --------------------------------------------------
+
+        handler: async (response) => {
+          try {
+            if (
+              !response.razorpay_order_id ||
+              !response.razorpay_payment_id ||
+              !response.razorpay_signature
+            ) {
+              throw new Error(
+                "The payment response is incomplete. Please contact support."
+              );
+            }
+
+            const {
+              data: latestData,
+              error: latestSessionError,
+            } = await supabase.auth.getSession();
+
+            if (
+              latestSessionError ||
+              !latestData.session
+            ) {
+              throw new Error(
+                "Your payment may have been received, but your login session is unavailable. Please contact support before making another payment."
+              );
+            }
+
+            await api.post(
+              "/payments/verify",
+              {
+                razorpay_order_id:
+                  response.razorpay_order_id,
+                razorpay_payment_id:
+                  response.razorpay_payment_id,
+                razorpay_signature:
+                  response.razorpay_signature,
+              },
+              {
+                headers: {
+                  Authorization: `Bearer ${latestData.session.access_token}`,
+                },
+              }
+            );
+
+            setPaymentUnlocked(true);
+
+            setPaymentMessage(
+              "Payment successful! Your course access is now active."
+            );
+          } catch (error) {
+            console.error(
+              "Payment verification failed:",
+              error
+            );
+
+            setPaymentError(errorMessage(error));
+          } finally {
+            setBuying(false);
+          }
+        },
+
+        // --------------------------------------------------
+        // CHECKOUT DISMISSED
+        // --------------------------------------------------
+
+        modal: {
+          ondismiss: () => {
+            setBuying(false);
+          },
+        },
+      });
+
+      razorpay.open();
+    } catch (error) {
+      console.error(
+        "Payment initialization failed:",
+        error
+      );
+
+      setPaymentError(errorMessage(error));
+      setBuying(false);
+    }
+  };
+
+  // --------------------------------------------------
+  // LOADING
+  // --------------------------------------------------
 
   if (loading) {
     return (
@@ -119,6 +475,10 @@ export default function CourseDetail() {
       </main>
     );
   }
+
+  // --------------------------------------------------
+  // COURSE ERROR
+  // --------------------------------------------------
 
   if (error || !course) {
     return (
@@ -135,6 +495,10 @@ export default function CourseDetail() {
     );
   }
 
+  // --------------------------------------------------
+  // COURSE DATA
+  // --------------------------------------------------
+
   const image =
     courseImages[course.slug] || course.thumbnail_url;
 
@@ -145,8 +509,13 @@ export default function CourseDetail() {
     0
   );
 
+  // --------------------------------------------------
+  // RENDER
+  // --------------------------------------------------
+
   return (
     <main className="container-page min-w-0 py-10 md:py-14">
+
       {/* Breadcrumb */}
       <nav
         aria-label="Breadcrumb"
@@ -167,8 +536,10 @@ export default function CourseDetail() {
       </nav>
 
       <div className="grid min-w-0 grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(280px,320px)] lg:gap-10">
+
         {/* Main Course Content */}
         <div className="min-w-0">
+
           {/* Course Heading */}
           <header>
             {course.category && (
@@ -234,16 +605,17 @@ export default function CourseDetail() {
 
             {modules.length > 0 ? (
               <div className="mt-5 overflow-hidden rounded-xl border border-line bg-surface divide-y divide-line">
-                {modules.map((module, index) => {
-                  const isExpanded = expandedModules.has(module.id);
 
-                  // Enrolled students can access every module.
-                  // Other students follow the admin's lock setting.
+                {modules.map((module, index) => {
+                  const isExpanded =
+                    expandedModules.has(module.id);
+
                   const isLocked =
                     module.is_locked && !hasFullAccess;
 
                   return (
                     <article key={module.id}>
+
                       {/* Module Header */}
                       <button
                         type="button"
@@ -253,6 +625,7 @@ export default function CourseDetail() {
                         className="flex w-full min-w-0 items-center justify-between gap-4 p-4 text-left transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:p-5"
                       >
                         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2">
+
                           <span className="shrink-0 font-semibold text-primary">
                             {String(index + 1).padStart(2, "0")}
                           </span>
@@ -265,7 +638,6 @@ export default function CourseDetail() {
                             ({module.lessons.length} lessons)
                           </span>
 
-                          {/* Module Lock Status */}
                           <span
                             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
                               isLocked
@@ -297,6 +669,7 @@ export default function CourseDetail() {
                         >
                           {module.lessons.length > 0 ? (
                             <ul className="divide-y divide-line">
+
                               {module.lessons.map(
                                 (lesson, lessonIndex) => {
                                   const lessonLocked =
@@ -308,6 +681,7 @@ export default function CourseDetail() {
                                       className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-4"
                                     >
                                       <div className="flex min-w-0 items-center gap-3">
+
                                         <span className="shrink-0 text-xs font-medium text-ink-muted">
                                           {String(lessonIndex + 1).padStart(2, "0")}
                                         </span>
@@ -331,6 +705,7 @@ export default function CourseDetail() {
                                       </div>
 
                                       <div className="flex shrink-0 items-center gap-2">
+
                                         {lesson.is_preview && (
                                           <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-primary">
                                             Preview
@@ -406,6 +781,7 @@ export default function CourseDetail() {
 
         {/* Course Overview */}
         <aside className="w-full min-w-0 rounded-xl border border-line bg-surface p-5 sm:p-6 lg:sticky lg:top-24">
+
           <h2 className="text-xl font-semibold">
             Course Overview
           </h2>
@@ -417,7 +793,108 @@ export default function CourseDetail() {
             />
           </div>
 
+          {/* Buy Now and Account Prompt */}
+          {!hasFullAccess && (
+            <div className="mt-5">
+
+              <button
+                type="button"
+                onClick={handleBuyNow}
+                disabled={buying || authLoading}
+                className="btn-primary flex w-full justify-center disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {authLoading
+                  ? "Checking account..."
+                  : buying
+                    ? "Processing..."
+                    : "Buy Now"}
+              </button>
+
+              {/* Guest Account Prompt */}
+              {showAuthPrompt && !authLoading && (
+                <div
+                  className="mt-4 rounded-xl border border-line bg-surface-muted/40 p-4"
+                  role="region"
+                  aria-label="Account required for purchase"
+                >
+                  <div className="flex items-start justify-between gap-3">
+
+                    <div>
+                      <h3 className="text-base font-semibold text-ink">
+                        Create an account to purchase
+                      </h3>
+
+                      <p className="mt-2 text-sm leading-6 text-ink-muted">
+                        Sign up to purchase this course and
+                        access your lessons anytime.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAuthPrompt(false)}
+                      aria-label="Close account prompt"
+                      className="shrink-0 text-xl text-ink-muted hover:text-ink"
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <Link
+                    to="/register"
+                    state={{ from: location }}
+                    className="btn-primary mt-4 flex w-full justify-center text-center"
+                  >
+                    Sign up to continue
+                  </Link>
+
+                  <p className="mt-4 text-center text-sm text-ink-muted">
+                    Already have an account?{" "}
+                    <Link
+                      to="/login"
+                      state={{ from: location }}
+                      className="font-semibold text-primary hover:underline"
+                    >
+                      Log in
+                    </Link>
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Enrollment Status */}
+          {hasFullAccess && (
+            <p className="mt-5 rounded-lg bg-green-50 p-3 text-sm font-medium text-green-700">
+              You are enrolled in this course. Full access is active.
+            </p>
+          )}
+
+          {/* Payment Error */}
+          {paymentError && (
+            <p
+              className="mt-4 whitespace-pre-line text-sm text-red-600"
+              role="alert"
+              aria-live="assertive"
+            >
+              {paymentError}
+            </p>
+          )}
+
+          {/* Payment Success */}
+          {paymentMessage && (
+            <p
+              className="mt-4 text-sm text-green-700"
+              role="status"
+              aria-live="polite"
+            >
+              {paymentMessage}
+            </p>
+          )}
+
+          {/* Course Information */}
           <div className="mt-5 divide-y divide-line border-y border-line text-sm">
+
             {course.duration_minutes > 0 && (
               <div className="flex items-center justify-between gap-3 py-3">
                 <span className="text-ink-muted">Duration</span>

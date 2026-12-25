@@ -1,6 +1,9 @@
-
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import {
+  Link,
+  useNavigate,
+  useLocation,
+} from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { z } from "zod";
@@ -44,6 +47,43 @@ async function getDashboardPath(): Promise<string> {
   }
 
   return "/dashboard";
+}
+
+// --------------------------------------------------
+// SAFE RETURN PATH
+// --------------------------------------------------
+
+function getReturnPath(state: unknown): string | null {
+  if (!state || typeof state !== "object") {
+    return null;
+  }
+
+  const from = (state as { from?: unknown }).from;
+
+  if (
+    typeof from === "string" &&
+    from.startsWith("/") &&
+    !from.startsWith("//")
+  ) {
+    return from;
+  }
+
+  if (from && typeof from === "object") {
+    const location = from as {
+      pathname?: string;
+      search?: string;
+      hash?: string;
+    };
+
+    if (
+      location.pathname?.startsWith("/") &&
+      !location.pathname.startsWith("//")
+    ) {
+      return `${location.pathname}${location.search ?? ""}${location.hash ?? ""}`;
+    }
+  }
+
+  return null;
 }
 
 // --------------------------------------------------
@@ -113,7 +153,10 @@ const Field = ({
 
 export function Login() {
   const nav = useNavigate();
+  const location = useLocation();
   const { session } = useAuth();
+
+  const returnPath = getReturnPath(location.state);
 
   const [err, setErr] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState(false);
@@ -145,7 +188,7 @@ export function Login() {
         const destination = await getDashboardPath();
 
         if (active) {
-          nav(destination, { replace: true });
+          nav(returnPath ?? destination, { replace: true });
         }
       } catch (error) {
         console.error(
@@ -167,7 +210,7 @@ export function Login() {
     return () => {
       active = false;
     };
-  }, [session, nav]);
+  }, [session, nav, returnPath]);
 
   if (session && checkingSession) {
     return <Spinner />;
@@ -192,9 +235,13 @@ export function Login() {
 
             try {
               const destination = await getDashboardPath();
-              nav(destination, { replace: true });
+
+              nav(returnPath ?? destination, {
+                replace: true,
+              });
             } catch (error) {
               console.error(error);
+
               setErr(
                 "Unable to verify your account. Please try again."
               );
@@ -238,13 +285,17 @@ export function Login() {
               setErr(
                 "Unable to establish your login session. Please try again."
               );
+
               return;
             }
 
             // Fetch the authenticated user's role from the backend.
             const destination = await getDashboardPath();
 
-            nav(destination, { replace: true });
+            // Return to the requested page when available.
+            nav(returnPath ?? destination, {
+              replace: true,
+            });
           } catch (error) {
             console.error("Login failed:", error);
 
@@ -336,21 +387,26 @@ export function Register() {
         onSubmit={handleSubmit(async (v) => {
           setErr(null);
 
-          const { error } = await supabase.auth.signUp({
-            email: v.email,
-            password: v.password,
-            options: {
-              data: {
-                full_name: v.full_name,
+          try {
+            const { error } = await supabase.auth.signUp({
+              email: v.email,
+              password: v.password,
+              options: {
+                data: {
+                  full_name: v.full_name,
+                },
+                emailRedirectTo: `${window.location.origin}/login`,
               },
-              emailRedirectTo: `${window.location.origin}/login`,
-            },
-          });
+            });
 
-          if (error) {
-            setErr(error.message);
-          } else {
-            setSent(true);
+            if (error) {
+              setErr(error.message);
+            } else {
+              setSent(true);
+            }
+          } catch (error) {
+            console.error("Registration failed:", error);
+            setErr("Unable to create your account. Please try again.");
           }
         })}
       >
@@ -427,6 +483,13 @@ export function ForgotPassword() {
         <p className="text-ink-muted">
           If an account exists for that address, a reset link is on its way.
         </p>
+
+        <Link
+          className="btn-primary mt-5 inline-block w-full text-center"
+          to="/login"
+        >
+          Back to login
+        </Link>
       </Shell>
     );
   }
@@ -439,20 +502,25 @@ export function ForgotPassword() {
         onSubmit={handleSubmit(async (v) => {
           setErr(null);
 
-          const { error } =
-            await supabase.auth.resetPasswordForEmail(
-              v.email,
-              {
-                redirectTo: `${window.location.origin}/reset-password`,
-              }
-            );
+          try {
+            const { error } =
+              await supabase.auth.resetPasswordForEmail(
+                v.email,
+                {
+                  redirectTo: `${window.location.origin}/reset-password`,
+                }
+              );
 
-          if (error) {
-            setErr(error.message);
-            return;
+            if (error) {
+              setErr(error.message);
+              return;
+            }
+
+            setDone(true);
+          } catch (error) {
+            console.error("Password reset request failed:", error);
+            setErr("Unable to send the reset link. Please try again.");
           }
-
-          setDone(true);
         })}
       >
         <Field
@@ -472,6 +540,16 @@ export function ForgotPassword() {
           {isSubmitting ? "Sending..." : "Send reset link"}
         </button>
       </form>
+
+      <p className="mt-4 text-sm">
+        Remember your password?{" "}
+        <Link
+          className="text-primary"
+          to="/login"
+        >
+          Log in
+        </Link>
+      </p>
     </Shell>
   );
 }
@@ -484,6 +562,7 @@ export function ResetPassword() {
   const nav = useNavigate();
 
   const [err, setErr] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
 
   const {
     register,
@@ -497,6 +576,24 @@ export function ResetPassword() {
       registerSchema.pick({ password: true })
     ),
   });
+
+  if (success) {
+    return (
+      <Shell title="Password updated">
+        <p className="text-ink-muted">
+          Your password has been successfully updated.
+        </p>
+
+        <button
+          type="button"
+          className="btn-primary mt-5 w-full"
+          onClick={() => nav("/login", { replace: true })}
+        >
+          Continue to login
+        </button>
+      </Shell>
+    );
+  }
 
   return (
     <Shell title="Choose a new password">
@@ -517,18 +614,12 @@ export function ResetPassword() {
               return;
             }
 
-            // Redirect according to the user's actual role.
-            const destination = await getDashboardPath();
-
-            nav(destination, { replace: true });
+            setSuccess(true);
           } catch (error) {
-            console.error(
-              "Password reset redirect failed:",
-              error
-            );
+            console.error("Password reset failed:", error);
 
             setErr(
-              "Password was updated, but your account permissions could not be loaded."
+              "Unable to update your password. Please try again."
             );
           }
         })}
@@ -551,6 +642,15 @@ export function ResetPassword() {
           {isSubmitting ? "Saving..." : "Save password"}
         </button>
       </form>
+
+      <p className="mt-4 text-sm">
+        <Link
+          className="text-primary"
+          to="/forgot-password"
+        >
+          Request another reset link
+        </Link>
+      </p>
     </Shell>
   );
 }
