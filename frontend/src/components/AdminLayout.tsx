@@ -1,5 +1,4 @@
-
-import { Link, NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
   BookOpen,
@@ -50,16 +49,79 @@ function UnreadBadge({ count }: { count: number }) {
   );
 }
 
+function getPageHeading(pathname: string) {
+  if (pathname === "/admin") {
+    return {
+      title: "Admin overview",
+      description: "Monitor and manage your learning platform.",
+    };
+  }
+
+  if (pathname === "/admin/courses/new") {
+    return {
+      title: "Create course",
+      description: "Build a course and organise its learning content.",
+    };
+  }
+
+  if (/^\/admin\/courses\/[^/]+\/edit\/?$/.test(pathname)) {
+    return {
+      title: "Edit course",
+      description: "Update course information and curriculum.",
+    };
+  }
+
+  if (/^\/admin\/courses\/[^/]+\/curriculum\/?$/.test(pathname)) {
+    return {
+      title: "Course curriculum",
+      description: "Organise modules, lessons and learning resources.",
+    };
+  }
+
+  if (pathname.startsWith("/admin/courses")) {
+    return {
+      title: "Courses",
+      description: "Create, organise and manage your courses.",
+    };
+  }
+
+  if (pathname.startsWith("/admin/students")) {
+    return {
+      title: "Students",
+      description: "View and manage student accounts.",
+    };
+  }
+
+  if (pathname.startsWith("/admin/messages")) {
+    return {
+      title: "Messages",
+      description: "Review and respond to student queries.",
+    };
+  }
+
+  if (pathname.startsWith("/admin/notifications")) {
+    return {
+      title: "Notifications",
+      description: "View platform updates and notifications.",
+    };
+  }
+
+  return {
+    title: "Administration",
+    description: "Manage your learning platform.",
+  };
+}
+
 export default function AdminLayout() {
   const { signOut } = useAuth();
   const { counts } = useMessagingUnread();
+  const { pathname } = useLocation();
+  const pageHeading = getPageHeading(pathname);
 
   return (
     <div className="min-h-screen bg-bg text-ink md:flex">
-
       {/* SIDEBAR */}
       <aside className="flex w-full flex-col border-b border-line bg-surface md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:border-b-0 md:border-r">
-
         {/* BRAND */}
         <div className="border-b border-line px-6 py-5">
           <Link
@@ -69,9 +131,7 @@ export default function AdminLayout() {
             Varenya <span className="text-ink">Creators</span>
           </Link>
 
-          <p className="mt-1 text-xs text-ink-muted">
-            Administration
-          </p>
+          <p className="mt-1 text-xs text-ink-muted">Administration</p>
         </div>
 
         {/* NAVIGATION */}
@@ -80,7 +140,10 @@ export default function AdminLayout() {
             Workspace
           </p>
 
-          <nav className="flex gap-1 overflow-x-auto md:flex-col">
+          <nav
+            aria-label="Admin navigation"
+            className="flex gap-1 overflow-x-auto md:flex-col md:overflow-visible"
+          >
             {navItems.map(({ to, label, icon: Icon, end }) => (
               <NavLink
                 key={to}
@@ -88,7 +151,8 @@ export default function AdminLayout() {
                 end={end}
                 className={({ isActive }) =>
                   [
-                    "flex shrink-0 items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium transition-colors",
+                    "flex shrink-0 items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30",
                     isActive
                       ? "bg-primary/10 text-primary"
                       : "text-ink-muted hover:bg-bg hover:text-ink",
@@ -116,7 +180,7 @@ export default function AdminLayout() {
         <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line p-4">
           <Link
             to="/"
-            className="flex flex-1 items-center justify-center gap-2 rounded-md border border-line px-3 py-2 text-sm text-ink-muted hover:text-primary"
+            className="flex flex-1 items-center justify-center gap-2 rounded-md border border-line px-3 py-2 text-sm text-ink-muted hover:border-primary/30 hover:text-primary"
           >
             <ExternalLink size={16} />
             View website
@@ -135,60 +199,59 @@ export default function AdminLayout() {
 
       {/* MAIN CONTENT */}
       <div className="min-w-0 flex-1">
-
-        {/* ADMIN HEADER */}
-        <header className="flex items-center justify-between border-b border-line bg-surface px-5 py-4 md:px-8">
-          <div>
-            <h1 className="text-lg font-semibold text-ink">
-              Admin Dashboard
+        {/* STICKY CONTEXTUAL ADMIN HEADER */}
+        <header className="sticky top-0 z-40 flex min-h-[76px] items-center justify-between gap-4 border-b border-line bg-surface px-5 py-4 md:px-8">
+          <div className="min-w-0">
+            <h1 className="truncate text-lg font-semibold text-ink">
+              {pageHeading.title}
             </h1>
 
-            <p className="mt-1 text-sm text-ink-muted">
-              Manage your learning platform.
+            <p className="mt-1 hidden text-sm text-ink-muted sm:block">
+              {pageHeading.description}
             </p>
           </div>
 
-          {/* ADMIN HEADER ACTIONS */}
-          <div className="flex items-center gap-3">
-
-            {/* MESSAGES */}
+          <div className="flex shrink-0 items-center gap-2">
             <NavLink
               to="/admin/messages"
               aria-label={`Student queries, ${counts.unread_messages} unread messages`}
               title="Student queries"
               className={({ isActive }) =>
-                `relative flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
+                [
+                  "relative flex h-10 w-10 items-center justify-center rounded-lg",
                   isActive
                     ? "bg-primary/10 text-primary"
-                    : "text-ink-muted hover:bg-primary/5 hover:text-primary"
-                }`
+                    : "text-ink-muted hover:bg-primary/5 hover:text-primary",
+                ].join(" ")
               }
             >
-              <MessageSquare size={24} strokeWidth={2.5} />
+              <MessageSquare size={21} strokeWidth={2.2} />
               <UnreadBadge count={counts.unread_messages} />
             </NavLink>
 
-            {/* NOTIFICATIONS */}
             <NavLink
               to="/admin/notifications"
               aria-label={`Notifications, ${counts.unread_notifications} unread`}
               title="Notifications"
               className={({ isActive }) =>
-                `relative flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
+                [
+                  "relative flex h-10 w-10 items-center justify-center rounded-lg",
                   isActive
                     ? "bg-primary/10 text-primary"
-                    : "text-ink-muted hover:bg-primary/5 hover:text-primary"
-                }`
+                    : "text-ink-muted hover:bg-primary/5 hover:text-primary",
+                ].join(" ")
               }
             >
-              <Bell size={24} strokeWidth={2.5} />
+              <Bell size={21} />
               <UnreadBadge count={counts.unread_notifications} />
             </NavLink>
           </div>
         </header>
 
-        {/* PAGE CONTENT */}
-        <main className="p-5 md:p-8">
+        {/* PAGE CONTENT
+            Keep this wrapper free of fixed heights and overflow-y-auto.
+            The document should provide the single natural page scrollbar. */}
+        <main className="min-w-0 p-4 md:p-8">
           <Outlet />
         </main>
       </div>

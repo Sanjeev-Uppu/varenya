@@ -29,6 +29,13 @@ api.interceptors.request.use(
   async (cfg: InternalAxiosRequestConfig) => {
     cfg.headers = AxiosHeaders.from(cfg.headers);
 
+    if (
+      typeof FormData !== "undefined" &&
+      cfg.data instanceof FormData
+    ) {
+      cfg.headers.delete("Content-Type");
+    }
+
     try {
       const { data, error } = await supabase.auth.getSession();
 
@@ -47,7 +54,6 @@ api.interceptors.request.use(
           `Bearer ${accessToken}`
         );
       } else {
-        // Do not accidentally send an old token.
         cfg.headers.delete("Authorization");
 
         console.warn(
@@ -56,8 +62,6 @@ api.interceptors.request.use(
         );
       }
     } catch (error) {
-      // Allow public API requests to continue.
-      // Protected endpoints will return 401 if authentication is missing.
       cfg.headers.delete("Authorization");
 
       console.error(
@@ -159,7 +163,6 @@ export const errorMessage = (error: unknown): string => {
     const status = response?.status;
     const data = response?.data;
 
-    // Server-provided error message takes priority.
     if (data && typeof data === "object") {
       const responseData = data as Record<string, unknown>;
 
@@ -173,46 +176,33 @@ export const errorMessage = (error: unknown): string => {
       }
     }
 
-    // HTTP status-specific fallback messages.
     switch (status) {
       case 400:
         return "Invalid request. Please check your information and try again.";
-
       case 401:
         return "Your session has expired or you are not logged in. Please log in again.";
-
       case 403:
         return "You don't have permission to perform this action.";
-
       case 404:
         return "The requested information could not be found.";
-
       case 408:
         return "The request took too long. Please try again.";
-
       case 409:
         return "This action conflicts with existing information.";
-
       case 413:
         return "The uploaded file is too large.";
-
       case 415:
         return "This file format or request type is not supported.";
-
       case 422:
         return "Please check the entered information and correct the highlighted fields.";
-
       case 429:
         return "Too many requests. Please wait a moment and try again.";
-
       case 500:
         return "Something went wrong on the server. Please try again later.";
-
       case 502:
       case 503:
       case 504:
         return "The server is temporarily unavailable. Please try again later.";
-
       default:
         break;
     }
@@ -367,4 +357,174 @@ export const formatDuration = (min: number): string => {
   return min >= 60
     ? `${Math.floor(min / 60)}h ${min % 60}m`
     : `${min}m`;
+};
+
+// --------------------------------------------------
+// RESUMABLE UPLOADS
+// --------------------------------------------------
+
+export type UploadType = "video" | "document";
+
+export type UploadProvider =
+  | "bunny"
+  | "supabase"
+  | "bunny_storage";
+
+export type UploadSessionStatus =
+  | "pending"
+  | "uploading"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "expired";
+
+export interface CreateUploadSessionRequest {
+  upload_type: UploadType;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  idempotency_key: string;
+}
+
+export interface BunnyUploadCredentials {
+  video_id: string;
+  library_id: string;
+  endpoint: string;
+  signature: string;
+  expires: number;
+  expires_in: number;
+}
+
+export interface SupabaseUploadCredentials {
+  endpoint: string;
+  token: string;
+  bucket: string;
+  object_key: string;
+  expires_in: number;
+}
+
+export interface BunnyStorageUploadCredentials {
+  upload_id: string;
+  object_key: string;
+  part_size_bytes: number;
+  part_url_expiry_seconds: number;
+  max_parts: number;
+}
+
+export type UploadCredentials =
+  | BunnyUploadCredentials
+  | SupabaseUploadCredentials
+  | BunnyStorageUploadCredentials;
+
+export interface UploadSession {
+  session_id: string;
+  provider: UploadProvider;
+  upload_type: UploadType;
+  filename: string;
+  content_type: string;
+  expected_size_bytes: number;
+  status: UploadSessionStatus;
+  expires_at: string;
+  upload: UploadCredentials;
+}
+
+export interface MultipartUploadPart {
+  PartNumber: number;
+  ETag: string;
+}
+
+export interface CompleteUploadSessionRequest {
+  title?: string;
+  parts?: MultipartUploadPart[];
+}
+
+export interface UploadPartUrlResponse {
+  upload_url: string;
+}
+
+export interface FailUploadSessionRequest {
+  error_message: string;
+}
+
+// --------------------------------------------------
+// CREATE UPLOAD SESSION
+// --------------------------------------------------
+
+export const createUploadSession = async (
+  lessonId: string,
+  payload: CreateUploadSessionRequest
+): Promise<UploadSession> => {
+  const { data } = await api.post<UploadSession>(
+    `/admin/lessons/${lessonId}/upload-sessions`,
+    payload
+  );
+
+  return data;
+};
+
+// --------------------------------------------------
+// MARK UPLOAD AS STARTED
+// --------------------------------------------------
+
+export const markUploadStarted = async (
+  sessionId: string
+): Promise<void> => {
+  await api.post(
+    `/admin/upload-sessions/${sessionId}/started`
+  );
+};
+
+// --------------------------------------------------
+// GET BUNNY STORAGE PART URL
+// --------------------------------------------------
+
+export const getUploadPartUrl = async (
+  sessionId: string,
+  partNumber: number
+): Promise<UploadPartUrlResponse> => {
+  const { data } = await api.post<UploadPartUrlResponse>(
+    `/admin/upload-sessions/${sessionId}/parts/${partNumber}/url`
+  );
+
+  return data;
+};
+
+// --------------------------------------------------
+// COMPLETE UPLOAD
+// --------------------------------------------------
+
+export const completeUploadSession = async (
+  sessionId: string,
+  payload: CompleteUploadSessionRequest = {}
+): Promise<void> => {
+  await api.post(
+    `/admin/upload-sessions/${sessionId}/complete`,
+    payload
+  );
+};
+
+// --------------------------------------------------
+// REPORT UPLOAD FAILURE
+// --------------------------------------------------
+
+export const failUploadSession = async (
+  sessionId: string,
+  payload: FailUploadSessionRequest
+): Promise<void> => {
+  await api.post(
+    `/admin/upload-sessions/${sessionId}/failed`,
+    payload
+  );
+};
+
+// --------------------------------------------------
+// CANCEL UPLOAD
+// --------------------------------------------------
+
+export const cancelUploadSession = async (
+  sessionId: string
+): Promise<void> => {
+  await api.post(
+    `/admin/upload-sessions/${sessionId}/cancel`
+  );
 };

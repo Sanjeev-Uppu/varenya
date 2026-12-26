@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     bunny_stream_token_auth_key: str = ""
     bunny_stream_token_expiry_seconds: int = 300
 
+    # Bunny Storage
+    bunny_storage_zone: str = ""
+    bunny_storage_secret_key: str = ""
+    bunny_storage_endpoint: str = "https://de-s3.storage.bunnycdn.com"
+    bunny_storage_region: str = "de"
+    bunny_storage_pull_zone_url: str = ""
+
     # Contact form email
     contact_mail_id: str = ""
 

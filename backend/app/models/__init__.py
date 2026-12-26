@@ -7,6 +7,10 @@ from sqlalchemy import (JSON, Boolean, DateTime, Enum, ForeignKey, Index, Intege
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.db import Base, IdMixin, TimeMixin, utcnow
 
+from sqlalchemy import (
+    JSON, BigInteger, Boolean, DateTime, Enum, ForeignKey, Index,
+    Integer, Numeric, String, Text, UniqueConstraint, Uuid
+)
 
 class Role(str, enum.Enum):
     super_admin = "super_admin"
@@ -134,13 +138,118 @@ class StorageAsset(Base, IdMixin, TimeMixin):
     object_key: Mapped[str] = mapped_column(String(600), unique=True)
     filename: Mapped[str] = mapped_column(String(300))
     content_type: Mapped[str] = mapped_column(String(120))
-    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     kind: Mapped[str] = mapped_column(String(30), default="document")
     status: Mapped[str] = mapped_column(String(20), default="pending")
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profiles.id", ondelete="SET NULL"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+class UploadSession(Base, IdMixin, TimeMixin):
+    """
+    Tracks direct-to-provider uploads for lesson videos and documents.
 
+    Bunny Stream handles videos.
+    Supabase Storage handles documents.
+    """
+
+    __tablename__ = "upload_sessions"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "idempotency_key",
+            name="uq_upload_sessions_idempotency_key",
+        ),
+        Index(
+            "ix_upload_sessions_lesson_status",
+            "lesson_id",
+            "status",
+        ),
+        Index(
+            "ix_upload_sessions_user_status",
+            "uploaded_by",
+            "status",
+        ),
+    )
+
+    lesson_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("course_lessons.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # bunny or supabase
+    provider: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+    )
+
+    # video or document
+    upload_type: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+    )
+
+    # Provider-side video ID or upload session identifier
+    provider_upload_id: Mapped[str | None] = mapped_column(
+        String(1000),
+        nullable=True,
+    )
+
+    # Supabase Storage object key for documents
+    object_key: Mapped[str | None] = mapped_column(
+        String(600),
+        nullable=True,
+    )
+
+    filename: Mapped[str] = mapped_column(
+        String(300),
+        nullable=False,
+    )
+
+    content_type: Mapped[str] = mapped_column(
+        String(120),
+        nullable=False,
+    )
+
+    expected_size_bytes: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+
+    # pending, uploading, completed, failed, cancelled, expired
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="pending",
+        nullable=False,
+        index=True,
+    )
+
+    # Client-generated key prevents duplicate upload sessions
+    idempotency_key: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    error_message: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    
 class LessonResource(Base, IdMixin, TimeMixin):
     __tablename__ = "lesson_resources"
     lesson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("course_lessons.id", ondelete="CASCADE"), index=True)

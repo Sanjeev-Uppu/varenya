@@ -1,4 +1,3 @@
-
 import { Suspense, lazy, type ReactElement } from "react";
 import {
   BrowserRouter,
@@ -68,6 +67,10 @@ const Reset = lazy(() => Auth.then((m) => ({ default: m.ResetPassword })));
 const AdminLayout = lazy(() => import("./components/AdminLayout"));
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const AdminCourses = lazy(() => import("./pages/AdminCourses"));
+const AdminCourseEditor = lazy(() => import("./pages/AdminCourseEditor"));
+const AdminCourseCurriculum = lazy(
+  () => import("./pages/AdminCourseCurriculum"),
+);
 const AdminStudents = lazy(() => import("./pages/AdminStudents"));
 const AdminMessages = lazy(() => import("./pages/AdminMessages"));
 
@@ -198,7 +201,6 @@ export default function App() {
         <BrowserRouter>
           <Suspense fallback={<Spinner />}>
             <Routes>
-
               {/* PUBLIC WEBSITE */}
               <Route element={<Layout />}>
                 <Route index element={<Home />} />
@@ -275,23 +277,19 @@ export default function App() {
                 />
 
                 {/* PROTECTED LEARNING PAGE */}
-                <Route
-                  path="learn/:courseSlug/lessons/:lessonId"
-                  element={
-                    <Protected>
-                      <LessonPlayer />
-                    </Protected>
-                  }
-                />
-
+                 
+                 {/* PUBLIC LESSON PLAYER
+    Backend controls preview and purchased access. */}
+<Route
+  path="learn/:courseSlug/lessons/:lessonId"
+  element={<LessonPlayer />}
+/>
                 {/* 404 */}
                 <Route
                   path="*"
                   element={
                     <div className="container-page py-24 text-center">
-                      <h1 className="text-3xl">
-                        Page not found
-                      </h1>
+                      <h1 className="text-3xl">Page not found</h1>
 
                       <a
                         href="/courses"
@@ -316,9 +314,27 @@ export default function App() {
                       element={<AdminDashboard />}
                     />
 
+                    {/* COURSE LIST */}
                     <Route
                       path="courses"
                       element={<AdminCourses />}
+                    />
+
+                    {/* DEDICATED COURSE EDITOR PAGES */}
+                    <Route
+                      path="courses/new"
+                      element={<AdminCourseEditor />}
+                    />
+
+                    <Route
+                      path="courses/:courseId/edit"
+                      element={<AdminCourseEditor />}
+                    />
+
+                    {/* COURSE CURRICULUM */}
+                    <Route
+                      path="courses/:courseId/curriculum"
+                      element={<AdminCourseCurriculum />}
                     />
 
                     <Route
@@ -338,7 +354,6 @@ export default function App() {
                   </Route>
                 </Route>
               </Route>
-
             </Routes>
           </Suspense>
         </BrowserRouter>

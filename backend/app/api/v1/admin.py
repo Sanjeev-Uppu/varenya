@@ -1,9 +1,12 @@
 
+import logging
+import re
 import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +33,7 @@ from app.models import (
     UserRole,
     StorageAsset,
     LessonResource,
+    UploadSession,
     Testimonial,
 )
 from app.schemas import (
@@ -53,8 +57,19 @@ from app.schemas import (
 )
 from app.services.audit import audit
 from app.services.bunny import create_and_upload_bunny_video
-from app.services.storage import upload_file, delete_file
+from app.services.storage import upload_file, delete_file, _storage_config
+from app.services.upload_manager import (
+    create_upload_session,
+    mark_upload_started,
+    complete_upload_session,
+    fail_upload_session,
+    cancel_upload_session,
+    get_upload_session,
+    get_upload_part_url,
+)
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 Admin = Depends(require_admin)
@@ -958,6 +973,449 @@ async def delete_lesson_resource(
     await db.delete(resource)
     await db.delete(asset)
     await db.flush()
+
+
+
+# ---------- direct resumable upload sessions ----------
+
+async def _verify_upload_before_completion(
+    upload_session: UploadSession,
+) -> None:
+    """
+    Verify the uploaded object with its storage provider.
+    Never trust a browser-only completion claim.
+    """
+
+    settings = get_settings()
+
+    if upload_session.provider == "bunny":
+        library_id = settings.bunny_stream_library_id.strip()
+        api_key = settings.bunny_stream_api_key.strip()
+
+        if not library_id or not api_key or not upload_session.provider_upload_id:
+            raise HTTPException(
+                status_code=503,
+                detail="Bunny Stream verification is not configured.",
+            )
+
+        url = (
+            f"https://video.bunnycdn.com/library/{library_id}/videos/"
+            f"{upload_session.provider_upload_id}"
+        )
+
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.get(
+                    url,
+                    headers={"AccessKey": api_key, "Accept": "application/json"},
+                )
+                if response.status_code == 404:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Bunny has not received this video yet.",
+                    )
+                response.raise_for_status()
+                video = response.json()
+
+        except HTTPException:
+            raise
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="Could not verify the video with Bunny Stream.",
+            ) from exc
+        except (httpx.RequestError, ValueError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="Could not communicate with Bunny Stream.",
+            ) from exc
+
+        if video.get("guid") != upload_session.provider_upload_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Bunny video verification failed.",
+            )
+
+        # Diagnostic metadata only. Never log API keys, signatures, or tokens.
+        logger.info(
+            "[UPLOAD DEBUG] Bunny verification: session_id=%s video_id=%s "
+            "storage_size=%s status=%s encode_progress=%s has_original=%s",
+            upload_session.id,
+            upload_session.provider_upload_id,
+            video.get("storageSize"),
+            video.get("status"),
+            video.get("encodeProgress"),
+            video.get("hasOriginal"),
+        )
+
+        # Upload completion and video encoding are separate stages. Bunny can
+        # report storageSize=0 while processing has not populated that field,
+        # even when the original upload is already present. Use hasOriginal as
+        # the provider-side confirmation instead of requiring storageSize > 0.
+        has_original = bool(video.get("hasOriginal"))
+        try:
+            bunny_status = int(video.get("status"))
+        except (TypeError, ValueError):
+            bunny_status = None
+
+        if bunny_status == 5:
+            logger.warning(
+                "[UPLOAD DEBUG] Bunny reports failed video processing: "
+                "session_id=%s video_id=%s status=%s encode_progress=%s",
+                upload_session.id,
+                upload_session.provider_upload_id,
+                video.get("status"),
+                video.get("encodeProgress"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="Bunny reports that video processing failed. Check the video in Bunny Stream before retrying.",
+            )
+
+        if not has_original:
+            logger.warning(
+                "[UPLOAD DEBUG] Bunny original is not available yet: "
+                "session_id=%s video_id=%s expected_size=%s status=%s "
+                "storage_size=%s",
+                upload_session.id,
+                upload_session.provider_upload_id,
+                upload_session.expected_size_bytes,
+                video.get("status"),
+                video.get("storageSize"),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="Bunny has not stored the original video yet. Please retry shortly.",
+            )
+
+        logger.info(
+            "[UPLOAD DEBUG] Bunny original confirmed; allowing upload-session "
+            "completion while encoding continues: session_id=%s video_id=%s "
+            "status=%s encode_progress=%s storage_size=%s",
+            upload_session.id,
+            upload_session.provider_upload_id,
+            video.get("status"),
+            video.get("encodeProgress"),
+            video.get("storageSize"),
+        )
+        return
+
+    if upload_session.provider == "supabase":
+        supabase_url, service_key = _storage_config()
+
+        bucket = "lesson-resources"
+        object_key = upload_session.object_key
+
+        if not object_key:
+            raise HTTPException(
+                status_code=500,
+                detail="Upload session is missing its storage object key.",
+            )
+
+        encoded_key = quote(object_key, safe="/")
+        url = (
+            f"{supabase_url}/storage/v1/object/authenticated/"
+            f"{bucket}/{encoded_key}"
+        )
+
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.get(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {service_key}",
+                        "apikey": service_key,
+                        "Range": "bytes=0-0",
+                    },
+                )
+
+                if response.status_code == 404:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Supabase has not received this document yet.",
+                    )
+
+                if response.status_code not in (200, 206):
+                    response.raise_for_status()
+
+                content_range = response.headers.get("content-range", "")
+                content_length = response.headers.get("content-length")
+
+        except HTTPException:
+            raise
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="Could not verify the document with Supabase Storage.",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="Could not communicate with Supabase Storage.",
+            ) from exc
+
+        # A one-byte range request should return the total object size
+        # in Content-Range: bytes 0-0/<total>.
+        match = re.fullmatch(r"bytes\s+\d+-\d+/(\d+)", content_range.strip())
+
+        if match:
+            actual_size = int(match.group(1))
+        elif response.status_code == 200 and content_length:
+            actual_size = int(content_length)
+        else:
+            raise HTTPException(
+                status_code=502,
+                detail="Supabase did not return verifiable document metadata.",
+            )
+
+        if actual_size != upload_session.expected_size_bytes:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Uploaded document size does not match the expected size. "
+                    f"Expected {upload_session.expected_size_bytes} bytes; "
+                    f"received {actual_size} bytes."
+                ),
+            )
+
+        return
+
+    raise HTTPException(
+        status_code=500,
+        detail="Unsupported upload provider.",
+    )
+
+
+@router.post("/lessons/{lesson_id}/upload-sessions", status_code=201)
+async def start_lesson_upload_session(
+    lesson_id: uuid.UUID,
+    payload: dict = Body(...),
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    result = await create_upload_session(
+        db,
+        lesson_id=lesson_id,
+        uploaded_by=user.id,
+        upload_type=payload.get("upload_type", ""),
+        filename=payload.get("filename", ""),
+        content_type=payload.get("content_type", ""),
+        size_bytes=payload.get("size_bytes", 0),
+        idempotency_key=payload.get("idempotency_key", ""),
+    )
+
+    await audit(
+        db,
+        user.id,
+        "create_upload_session",
+        "upload_session",
+        result["session_id"],
+        lesson_id=str(lesson_id),
+        upload_type=result["upload_type"],
+        provider=result["provider"],
+    )
+
+    return result
+
+
+@router.post("/upload-sessions/{session_id}/started")
+async def upload_session_started(
+    session_id: uuid.UUID,
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    session = await mark_upload_started(
+        db,
+        session_id,
+        user.id,
+    )
+
+    return {
+        "session_id": str(session.id),
+        "status": session.status,
+    }
+
+
+@router.post("/upload-sessions/{session_id}/parts/{part_number}/url")
+async def upload_session_part_url(
+    session_id: uuid.UUID,
+    part_number: int,
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return a short-lived Bunny Storage URL for one document part."""
+    return await get_upload_part_url(
+        db=db,
+        session_id=session_id,
+        uploaded_by=user.id,
+        part_number=part_number,
+    )
+
+
+@router.post("/upload-sessions/{session_id}/complete")
+async def finish_upload_session(
+    session_id: uuid.UUID,
+    payload: dict = Body(default={}),
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    logger.info(
+        "[UPLOAD DEBUG] Completion requested: session_id=%s user_id=%s",
+        session_id,
+        user.id,
+    )
+
+    try:
+        upload_session = await get_upload_session(
+            db,
+            session_id,
+            user.id,
+        )
+
+        logger.info(
+            "[UPLOAD DEBUG] Session loaded: id=%s status=%s provider=%s "
+            "type=%s expected_size=%s provider_upload_id=%s object_key=%s",
+            upload_session.id,
+            upload_session.status,
+            upload_session.provider,
+            upload_session.upload_type,
+            upload_session.expected_size_bytes,
+            upload_session.provider_upload_id,
+            upload_session.object_key,
+        )
+
+        if upload_session.status != "completed":
+            # Bunny Storage multipart completion is handled by
+            # complete_upload_session(), which completes the multipart upload
+            # and verifies the stored object's size with HeadObject.
+            # Keep the existing provider verification unchanged for Bunny
+            # Stream videos and legacy Supabase upload sessions.
+            if upload_session.provider in {"bunny", "supabase"}:
+                logger.info(
+                    "[UPLOAD DEBUG] Starting provider verification: session_id=%s",
+                    session_id,
+                )
+                await _verify_upload_before_completion(upload_session)
+                logger.info(
+                    "[UPLOAD DEBUG] Provider verification successful: session_id=%s",
+                    session_id,
+                )
+            elif upload_session.provider != "bunny_storage":
+                raise HTTPException(
+                    status_code=500,
+                    detail="Unsupported upload provider.",
+                )
+        else:
+            logger.info(
+                "[UPLOAD DEBUG] Session already completed: session_id=%s",
+                session_id,
+            )
+
+        logger.info(
+            "[UPLOAD DEBUG] Calling complete_upload_session: session_id=%s",
+            session_id,
+        )
+        result = await complete_upload_session(
+            db,
+            session_id,
+            user.id,
+            resource_title=payload.get("title"),
+            parts=(
+                payload.get("parts")
+                if upload_session.provider == "bunny_storage"
+                else None
+            ),
+        )
+        logger.info(
+            "[UPLOAD DEBUG] complete_upload_session returned successfully: session_id=%s",
+            session_id,
+        )
+
+        await audit(
+            db,
+            user.id,
+            "complete_upload_session",
+            "upload_session",
+            str(session_id),
+            upload_type=upload_session.upload_type,
+            provider=upload_session.provider,
+        )
+
+        logger.info(
+            "[UPLOAD DEBUG] Completion endpoint successful: session_id=%s",
+            session_id,
+        )
+        return result
+
+    except HTTPException as exc:
+        logger.warning(
+            "[UPLOAD DEBUG] HTTP failure: session_id=%s status_code=%s detail=%s",
+            session_id,
+            exc.status_code,
+            exc.detail,
+        )
+        raise
+    except Exception:
+        logger.exception(
+            "[UPLOAD DEBUG] Unexpected completion error: session_id=%s",
+            session_id,
+        )
+        raise
+
+
+@router.post("/upload-sessions/{session_id}/failed")
+async def upload_session_failed(
+    session_id: uuid.UUID,
+    payload: dict = Body(default={}),
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    session = await fail_upload_session(
+        db,
+        session_id,
+        user.id,
+        str(payload.get("error_message") or "Upload failed."),
+    )
+
+    await audit(
+        db,
+        user.id,
+        "fail_upload_session",
+        "upload_session",
+        str(session.id),
+        upload_type=session.upload_type,
+    )
+
+    return {
+        "session_id": str(session.id),
+        "status": session.status,
+    }
+
+
+@router.post("/upload-sessions/{session_id}/cancel")
+async def upload_session_cancelled(
+    session_id: uuid.UUID,
+    user: Profile = Admin,
+    db: AsyncSession = Depends(get_db),
+):
+    session = await cancel_upload_session(
+        db,
+        session_id,
+        user.id,
+    )
+
+    await audit(
+        db,
+        user.id,
+        "cancel_upload_session",
+        "upload_session",
+        str(session.id),
+    )
+
+    return {
+        "session_id": str(session.id),
+        "status": session.status,
+    }
 
 
 

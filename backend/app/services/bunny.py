@@ -13,6 +13,10 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 BUNNY_API_BASE = "https://video.bunnycdn.com"
+BUNNY_TUS_ENDPOINT = f"{BUNNY_API_BASE}/tusupload"
+
+# 24 hours gives enough time for large uploads and interrupted connections.
+BUNNY_TUS_EXPIRY_SECONDS = 86400
 
 
 def generate_bunny_playback_url(video_id: str) -> dict:
@@ -115,8 +119,6 @@ def _handle_bunny_http_error(
 ):
     response = exc.response
 
-    # Log Bunny's actual response for debugging.
-    # Do not log request headers because they contain the API key.
     logger.error(
         "Bunny Stream %s failed. Status: %s, Response: %s",
         operation,
@@ -159,7 +161,6 @@ async def create_bunny_video(title: str) -> str:
             )
 
             response.raise_for_status()
-
             result = response.json()
 
     except httpx.HTTPStatusError as exc:
@@ -196,10 +197,61 @@ async def create_bunny_video(title: str) -> str:
     return video_id
 
 
+def generate_bunny_tus_credentials(
+    video_id: str,
+    expiry_seconds: int = BUNNY_TUS_EXPIRY_SECONDS,
+) -> dict:
+    """
+    Generate temporary authorization for a direct browser-to-Bunny
+    TUS upload.
+
+    The Bunny API key is used only on the backend.
+    The browser receives the signed authorization values.
+    """
+
+    library_id, api_key = _bunny_config()
+
+    if not video_id or len(video_id) > 200:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Bunny video ID",
+        )
+
+    if not 3600 <= expiry_seconds <= 604800:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="TUS upload expiry must be between 1 hour and 7 days",
+        )
+
+    expires = int(time.time()) + expiry_seconds
+
+    signature_payload = (
+        f"{library_id}{api_key}{expires}{video_id}"
+    )
+
+    signature = hashlib.sha256(
+        signature_payload.encode("utf-8")
+    ).hexdigest()
+
+    return {
+        "video_id": video_id,
+        "library_id": library_id,
+        "endpoint": BUNNY_TUS_ENDPOINT,
+        "signature": signature,
+        "expires": expires,
+        "expires_in": expiry_seconds,
+    }
+
+
 async def upload_bunny_video(
     video_id: str,
     file: UploadFile,
 ) -> None:
+    """
+    Legacy backend-proxied upload.
+    Retained for compatibility while the frontend migrates to TUS.
+    """
+
     library_id, api_key = _bunny_config()
 
     if not video_id or len(video_id) > 200:
@@ -233,7 +285,6 @@ async def upload_bunny_video(
                 },
                 content=file_chunks(),
             ) as response:
-
                 response.raise_for_status()
 
         logger.info(
